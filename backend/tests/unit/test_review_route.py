@@ -83,6 +83,7 @@ def _make_pipeline(contract_id: uuid.UUID, redlines: list | None = None):
         analysis=analysis,
         redlines=rdto_list,
         stance_mode="balanced",
+        review_run_id=uuid.uuid4(),
     )
 
 

@@ -50,8 +50,16 @@ class Redline(Base):
         nullable=True,
     )
     flag_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    # review_run_id has no FK — review_run table is created in a later task
+    # review_run_id has no FK: review_run now exists (task 1.3 added the
+    # table), but a FK here is deferred to 014b (plan section B4), not part
+    # of this nullable-columns task.
     review_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # Added by migration 020 (task 4.1; plan section B4).
+    analysis_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("analysis_run.id", name="fk_redline_analysis_run", ondelete="CASCADE"),
+        nullable=True,
+    )
     # New columns (task 1.3; plan section 4). Nullable; the redline-from-the-
     # ladder feature (task 4.6) is what sets them.
     position_id: Mapped[uuid.UUID | None] = mapped_column(

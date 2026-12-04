@@ -334,6 +334,13 @@ class Parameter(SeedModel):
     allowed_values: list[Any] | None = None
     extraction_hint: Text
     context_overrides: list[ParameterOverride] | None = None
+    # Binds this parameter to a Document Processing `contract_field` registry
+    # key (pending_fixes.md #1 / S2 task 5.2): when the field's value is
+    # trusted (user-corrected, or high-confidence with in-clause evidence),
+    # `field_binding.py` uses it instead of asking the model to re-extract
+    # something already on file. Optional; a rule with no `field_key` is
+    # evaluated exactly as before this existed.
+    field_key: Text | None = None
 
 
 class RecommendedPosition(SeedModel):
@@ -355,6 +362,22 @@ class Dependency(SeedModel):
     related_rule_key: RuleKey
     relation: DependencyRelation
     note: Text
+    # Machine-readable evaluation shape for S2's dependency post-pass
+    # (pending_fixes.md #1 / task 6.3; see migration
+    # `024_rule_dependency_machine_readable.py`'s docstring for the full
+    # convention). Both optional: a dependency with neither set still works
+    # exactly as before (relation-string-only, human-read via `note`),
+    # evaluated against `dependencies.py`'s documented fallback defaults.
+    #   trigger: condition on THIS rule's own outcome that makes the
+    #     dependency "active" (the owning rule "conceded"), e.g.
+    #     {"zone_in": ["green", "yellow"]}.
+    #   requirement: what must be true of `related_rule_key`'s own outcome,
+    #     shaped per `relation` -- e.g. for "requires":
+    #     {"zone_not_in": ["red"], "addressed": true}; for "conflicts_with":
+    #     {"zone_in": ["green", "yellow"]}; for "trade_against":
+    #     {"give_get_key": "give_get"} (a best-effort pointer, advisory only).
+    trigger: dict[str, Any] | None = None
+    requirement: dict[str, Any] | None = None
 
 
 class TestCase(SeedModel):

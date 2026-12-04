@@ -28,13 +28,14 @@ import {
   useDeleteRuleTestCase,
 } from '@/lib/api/hooks';
 import { QueryBoundary } from '@/components/primitives/query-boundary';
-import { DataTable } from '@/components/primitives/data-table';
-import type { ColumnDef } from '@/components/primitives/data-table';
 import { SlideOver } from '@/components/primitives/slide-over';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { ApiError } from '@/lib/api/client';
+import { RuleCard } from '@/components/playbooks/rule-ladder';
+import { PlaybookListItem } from '@/components/playbooks/playbook-list-item';
+import { PlaybooksEmptyState } from '@/components/playbooks/empty-state';
 import type {
   Playbook,
   PlaybookRule,
@@ -52,20 +53,6 @@ import type {
   RedLineAction,
   TestCaseExpectedOutcome,
 } from '@/lib/api/types';
-
-// ─── Rule display helpers (preferred/fallback language now live in
-// `positions`, not flat fields; see lib/api/types.ts PlaybookRule) ───────────
-
-function getPreferredPosition(rule: PlaybookRule): RulePosition | undefined {
-  const positions = rule.positions ?? [];
-  return positions.find((p) => p.kind === 'preferred') ?? positions.find((p) => p.rung === 0);
-}
-
-function getFallbackPositions(rule: PlaybookRule): RulePosition[] {
-  return (rule.positions ?? [])
-    .filter((p) => p.kind === 'fallback')
-    .sort((a, b) => (a.rung ?? 0) - (b.rung ?? 0));
-}
 
 // ─── Shared form bits ─────────────────────────────────────────────────────────
 
@@ -1096,52 +1083,17 @@ function PlaybookDetail({ playbookId }: { playbookId: string }) {
     context: resolveContext,
   });
 
-  const ruleColumns: ColumnDef<PlaybookRule>[] = [
-    { key: 'clause_type', header: 'Clause type', cell: (r) => r.clause_type, sortable: true },
-    {
-      key: 'preferred_position',
-      header: 'Preferred language',
-      cell: (r) => (
-        <span className="block max-w-[200px] truncate text-xs text-muted-foreground">
-          {getPreferredPosition(r)?.language ?? '—'}
-        </span>
-      ),
-    },
-    {
-      key: 'fallbacks',
-      header: 'Fallbacks',
-      cell: (r) => {
-        const n = getFallbackPositions(r).length;
-        return n > 0 ? <Badge variant="outline">{n}</Badge> : <span className="text-muted-foreground">—</span>;
-      },
-    },
-    {
-      key: 'required',
-      header: 'Required',
-      cell: (r) => r.required ? <Badge variant="default">Required</Badge> : <span className="text-muted-foreground">—</span>,
-    },
-    { key: 'risk_weight', header: 'Risk weight', cell: (r) => r.risk_weight.toFixed(1) },
-    {
-      key: 'row_actions',
-      header: '',
-      width: '80px',
-      cell: (r) => (
-        <div className="flex gap-1">
-          <button type="button" onClick={(e) => { e.stopPropagation(); openRuleEditor(r); }} className="rounded p-1 hover:bg-muted" aria-label="Edit">
-            <PencilIcon className="size-3" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => { e.stopPropagation(); if (window.confirm('Delete this rule?')) deleteRule.mutate({ ruleId: r.id, playbookId }); }}
-            className="rounded p-1 text-destructive hover:bg-destructive/10"
-            aria-label="Delete"
-          >
-            <Trash2Icon className="size-3" />
-          </button>
-        </div>
-      ),
-    },
-  ];
+  // The rule with the most fallback rungs is the strongest demo of the
+  // negotiating ladder, so it starts expanded instead of every rule
+  // collapsed behind an extra click.
+  const rules = rulesQuery.data ?? [];
+  const mostRungsRuleId = rules.length
+    ? [...rules].sort(
+        (a, b) =>
+          (b.positions ?? []).filter((p) => p.kind === 'fallback').length -
+          (a.positions ?? []).filter((p) => p.kind === 'fallback').length
+      )[0].id
+    : undefined;
 
   return (
     <QueryBoundary isLoading={playbookQuery.isLoading} error={playbookQuery.error ?? null} isEmpty={!playbookQuery.data} emptyMessage="Playbook not found.">
@@ -1187,16 +1139,19 @@ function PlaybookDetail({ playbookId }: { playbookId: string }) {
               emptyMessage="No rules yet."
               emptyAction={<Button size="sm" onClick={() => openRuleEditor(undefined)}>Add first rule</Button>}
             >
-              <DataTable<PlaybookRule>
-                columns={ruleColumns}
-                data={rulesQuery.data ?? []}
-                total={rulesQuery.data?.length ?? 0}
-                page={1}
-                pageSize={rulesQuery.data?.length ?? 50}
-                onPageChange={() => {}}
-                getRowKey={(r) => r.id}
-                onRowClick={(r) => openRuleEditor(r)}
-              />
+              <div className="space-y-2">
+                {rules.map((r) => (
+                  <RuleCard
+                    key={r.id}
+                    rule={r}
+                    defaultExpanded={r.id === mostRungsRuleId}
+                    onEdit={() => openRuleEditor(r)}
+                    onDelete={() => {
+                      if (window.confirm('Delete this rule?')) deleteRule.mutate({ ruleId: r.id, playbookId });
+                    }}
+                  />
+                ))}
+              </div>
             </QueryBoundary>
           </div>
 
@@ -1319,27 +1274,18 @@ export default function PlaybooksPage() {
         <div className="flex-1 overflow-y-auto">
           <QueryBoundary isLoading={playbooksQuery.isLoading} error={playbooksQuery.error ?? null} isEmpty={playbooksQuery.data?.length === 0} emptyMessage="No playbooks yet. Create one or use Bootstrap.">
             {playbooksQuery.data?.map((pb) => (
-              <div
+              <PlaybookListItem
                 key={pb.id}
-                onClick={() => setSelectedId(pb.id)}
-                className={`group flex cursor-pointer items-start justify-between gap-2 border-b border-border/50 px-3 py-2.5 hover:bg-muted/40 ${selectedId === pb.id ? 'bg-primary/10' : ''}`}
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{pb.name}</p>
-                  <div className="mt-0.5 flex items-center gap-1.5">
-                    <Badge variant="outline" className="text-[10px]">{pb.practice_area.toUpperCase()}</Badge>
-                    <span className="text-[10px] text-muted-foreground">p{pb.precedence}</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); if (window.confirm(`Delete "${pb.name}"?`)) { deletePlaybook.mutate(pb.id); if (selectedId === pb.id) setSelectedId(null); } }}
-                  className="shrink-0 rounded p-1 text-destructive opacity-0 hover:bg-destructive/10 group-hover:opacity-100"
-                  aria-label="Delete playbook"
-                >
-                  <Trash2Icon className="size-3.5" />
-                </button>
-              </div>
+                playbook={pb}
+                selected={selectedId === pb.id}
+                onSelect={() => setSelectedId(pb.id)}
+                onDelete={() => {
+                  if (window.confirm(`Delete "${pb.name}"?`)) {
+                    deletePlaybook.mutate(pb.id);
+                    if (selectedId === pb.id) setSelectedId(null);
+                  }
+                }}
+              />
             ))}
           </QueryBoundary>
         </div>
@@ -1349,9 +1295,7 @@ export default function PlaybooksPage() {
         {selectedId ? (
           <PlaybookDetail playbookId={selectedId} />
         ) : (
-          <div className="flex h-full items-center justify-center">
-            <p className="text-sm text-muted-foreground">Select a playbook to view its rules.</p>
-          </div>
+          <PlaybooksEmptyState />
         )}
       </main>
 

@@ -104,9 +104,17 @@ class RuleExtractionOut(BaseModel):
 
     ``rule_key`` identifies which rule in the clause's family this result is
     for (echoes the ``rule_key`` the prompt gave the model for that rule).
+
+    ``addressed`` (task 2.4 / N5) distinguishes "this clause says nothing
+    about this rule's issue" from "addressed but matches nothing" — without
+    it those two cases were indistinguishable, so a required issue absent
+    from a present clause fell through to a ``default_zone`` deviation (or
+    nothing) instead of a ``missing`` finding. Defaults to ``True`` so
+    recorded/replay fixtures from before this field existed still parse.
     """
 
     rule_key: str
+    addressed: bool = True
     position: ExtractedPositionOut
     parameters: list[ExtractedParameterOut] = Field(default_factory=list)
     red_lines: list[SemanticRedLineOut] = Field(default_factory=list)

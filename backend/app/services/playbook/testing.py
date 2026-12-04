@@ -69,6 +69,7 @@ from app.services.contract_analysis.evaluator import (
 )
 from app.services.contract_analysis.layer1_structural import _find_red_line_matches
 from app.services.contract_analysis.layer2_content import _build_extracted_clause, _rule_block
+from app.services.contract_analysis.parameter_values import parse_parameter_value
 
 # ---------------------------------------------------------------------------
 # Publish-gate default (task 4.10 item 6; wired into
@@ -145,6 +146,7 @@ class TestRunSummary:
     by_playbook: dict[str, GroupStats]
     by_rule: dict[str, GroupStats]
     by_expected_outcome: dict[str, GroupStats]
+    by_trap: dict[str, GroupStats]
     failures: list[CaseResult]
     model_calls_required: int
     model_calls_made: int
@@ -204,6 +206,44 @@ def _missing_result(rule: Any, context: dict[str, Any]) -> EvaluationResult:
     """Simulate the clause family being entirely absent: nothing extracted,
     so the ladder falls through to step 5 (deviation in ``default_zone``)."""
     return evaluate_finding(rule, ExtractedClause(), context)
+
+
+_DETERMINISTIC_PARAMETER_TYPES = ("duration_days", "currency_usd", "percent", "number")
+
+
+def _structural_parameter_match(rule: Any, sample_text: str) -> EvaluationResult | None:
+    """Direct, unit-aware numeric extraction against *rule*'s own parameters
+    (task 1.3's ``parameter_values.parse_parameter_value``), with no model
+    call -- the same "no LLM needed" tier the structural red-line check
+    above already gets.
+
+    Deliberately narrow, to stay fail-safe: only fires when the rule has
+    exactly **one** numeric-typed parameter *and no positions at all*. A raw
+    sample-text scan has no quote to say *which* parameter a number belongs
+    to (so two or more numeric parameters is already a bail-out), and it has
+    no way to also decide whether the text matches one of the rule's
+    positions -- a case with both a parameter and a fallback/preferred
+    position needs the model's judgment on the position, since a parameter
+    breach can be outweighed or reconciled against a matched rung (see
+    ``evaluate_finding``'s "worse of the two zones" step). Boolean and enum
+    parameters are excluded for the same free-text-is-ambiguous reason.
+    """
+    if getattr(rule, "positions", None):
+        return None
+    parameters = getattr(rule, "parameters", None) or []
+    numeric_parameters = [
+        p for p in parameters if getattr(p, "value_type", None) in _DETERMINISTIC_PARAMETER_TYPES
+    ]
+    if len(numeric_parameters) != 1:
+        return None
+    parameter = numeric_parameters[0]
+    parsed = parse_parameter_value(
+        sample_text, parameter.value_type, getattr(parameter, "unit", None)
+    )
+    if parsed is None or parsed.ambiguous:
+        return None
+    extracted = ExtractedClause(parameter_values={parameter.key: parsed.value})
+    return evaluate_finding(rule, extracted, {})
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +389,13 @@ def _classify(
                 )
                 continue
 
+            parameter_match = _structural_parameter_match(rule, test_case.sample_text)
+            if parameter_match is not None:
+                decided.append(
+                    _finalize(playbook_key, rule_key, test_case, parameter_match, is_missing=False)
+                )
+                continue
+
             pending.append(_PendingCase(playbook_key, rule, test_case))
 
     return decided, pending
@@ -400,6 +447,10 @@ def _call_model_for_pending(pending: Sequence[_PendingCase]) -> dict[str, RuleEx
 # ---------------------------------------------------------------------------
 
 
+def _trap_key(r: CaseResult) -> str:
+    return "trap" if r.is_trap else "non_trap"
+
+
 def _group(
     results: Iterable[CaseResult], key: Callable[[CaseResult], str]
 ) -> dict[str, GroupStats]:
@@ -434,6 +485,7 @@ def _summarize(
         by_playbook=_group(results, lambda r: r.playbook_key),
         by_rule=_group(results, lambda r: r.rule_key),
         by_expected_outcome=_group(results, lambda r: r.expected_outcome),
+        by_trap=_group(results, _trap_key),
         failures=[r for r in results if not r.skipped and not r.passed],
         model_calls_required=model_calls_required,
         model_calls_made=model_calls_made,
@@ -488,7 +540,9 @@ def run_rule_tests(
                     results.append(_skipped(p, "model returned no result for this case"))
                     continue
                 rule_key = p.rule.rule_key or str(p.rule.id)
-                extracted = _build_extracted_clause(p.rule, extraction)
+                extracted, _verification = _build_extracted_clause(
+                    p.rule, extraction, p.test_case.sample_text or ""
+                )
                 result = evaluate_finding(p.rule, extracted, p.test_case.context or {})
                 results.append(
                     _finalize(p.playbook_key, rule_key, p.test_case, result, is_missing=False)
@@ -526,6 +580,7 @@ def format_report(summary: TestRunSummary) -> str:
     _table("By playbook", summary.by_playbook)
     _table("By rule", summary.by_rule)
     _table("By expected outcome", summary.by_expected_outcome)
+    _table("By trap", summary.by_trap)
 
     if summary.failures:
         lines.append(f"\nFailures ({len(summary.failures)}):")

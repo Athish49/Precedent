@@ -250,6 +250,7 @@ class RuleParameterResponse(BaseModel):
     allowed_values: list | None
     extraction_hint: str | None
     context_overrides: dict | list | None
+    field_key: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -296,6 +297,8 @@ class RuleDependencyResponse(BaseModel):
     related_rule_key: str
     relation: str
     note: str | None
+    trigger: dict | list | None = None
+    requirement: dict | list | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -364,6 +367,7 @@ class RuleParameterCreate(BaseModel):
     allowed_values: list | None = None
     extraction_hint: str | None = None
     context_overrides: dict | list | None = None
+    field_key: str | None = None
 
 
 class RuleParameterUpdate(BaseModel):
@@ -378,6 +382,7 @@ class RuleParameterUpdate(BaseModel):
     allowed_values: list | None = None
     extraction_hint: str | None = None
     context_overrides: dict | list | None = None
+    field_key: str | None = None
 
 
 class RedLineCreate(BaseModel):
@@ -437,12 +442,16 @@ class RuleDependencyCreate(BaseModel):
     related_rule_key: str
     relation: str
     note: str | None = None
+    trigger: dict | list | None = None
+    requirement: dict | list | None = None
 
 
 class RuleDependencyUpdate(BaseModel):
     related_rule_key: str | None = None
     relation: str | None = None
     note: str | None = None
+    trigger: dict | list | None = None
+    requirement: dict | list | None = None
 
 
 class RuleTestCaseCreate(BaseModel):
@@ -871,6 +880,22 @@ class ResolvedRule(RuleResponse):
 # ---------------------------------------------------------------------------
 
 
+class ContextNotice(BaseModel):
+    """A rule kept despite an unknown piece of deal context (task 2.1 / C9).
+
+    ``routing.matches()`` used to drop a rule outright when its
+    ``applies_when`` named a context key the deal's ``context`` dict never
+    supplied — silently weakening the review with no record it happened.
+    Now the rule is kept (fail-closed means "do not silently lose
+    coverage", not "assume a match"), and one of these is recorded instead,
+    naming exactly which keys were missing so a caller can surface it as a
+    reason for human review.
+    """
+
+    rule_key: str
+    missing_keys: list[str]
+
+
 class ResolveResponse(BaseModel):
     """Result of resolving every applicable playbook for one deal's facts.
 
@@ -880,6 +905,10 @@ class ResolveResponse(BaseModel):
     from and which playbook ``key``s contributed, in the same order, so a
     review run can cite exactly what it ran against (section 3.3: "a review
     pins the playbook versions it ran against, so results are reproducible").
+    ``context_notices`` lists every rule kept despite missing context (task
+    2.1) — a key present in ``applies_when`` but absent from the deal's
+    context, which no longer drops the rule but is still worth a human
+    knowing about.
     """
 
     contract_type: str
@@ -888,3 +917,4 @@ class ResolveResponse(BaseModel):
     rules: list[ResolvedRule]
     pinned_version_ids: list[uuid.UUID]
     applied_playbook_keys: list[str]
+    context_notices: list[ContextNotice] = []

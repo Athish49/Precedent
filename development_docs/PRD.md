@@ -161,9 +161,9 @@ Deferred entirely for this project — do **not** build them, and do not add hoo
 - **SC-7** Two contract versions diff into clause-aligned tracked changes; the same diff engine backs S3 redline rendering.
 - **SC-8** Every service has passing unit tests; deterministic services have determinism tests (same input → same output).
 
-## 8. Playbook build status (2026-11-16)
+## 8. Playbook build status (updated 2026-11-30)
 
-Section 3.2 and the playbook-related lines above describe the agreed design (`playbook_plan.md`). The schema, repositories, partitioning, cloud-only storage and the seed content are built. The wiring that makes the review pipeline use them — contract type capture, resolution, zones, the three-zone gate, ladder redlines, the versions API and the rule test runner — is phase 4 of `playbook_implementation.md` and is not built yet, so SC-9 to SC-12 are not yet met. Architecture.md carries the detailed status table.
+Section 3.2 and the playbook-related lines above describe the agreed design (`playbook_plan.md`). The schema, repositories, partitioning, cloud-only storage and the seed content are built. The wiring that makes the review pipeline use them — contract type capture, resolution, zones, the three-zone gate, ladder redlines, the versions API and the rule test runner — is now built and merged (`playbook_overhaul`, `document_processing_revamp`), so SC-9 to SC-12 are met. A separate Contract Analysis revamp project (`contract_analysis_plan.md`/`contract_analysis_implementation.md`) has since hardened and run-scoped this pipeline further; see `contract_analysis_status.md` for the current detailed state. Architecture.md carries the detailed status table.
 
 ## 9. Traceability
 

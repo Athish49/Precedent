@@ -273,6 +273,193 @@ def test_score_always_between_zero_and_one_with_mixed_zero_and_nonzero_weights()
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Task 1.2 — unknown zone/severity fail-safe, risk_weight clamp, de-dup,
+# red_count/yellow_count/points_by_zone.
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_zone_in_max_zone_for_flags_treated_as_red() -> None:
+    flags = [_flag(zone="green"), _flag(zone="amber")]
+    assert max_zone_for_flags(flags) == "red"
+
+
+def test_unknown_zone_alone_treated_as_red() -> None:
+    assert max_zone_for_flags([_flag(zone="amber")]) == "red"
+
+
+def test_unknown_severity_treated_as_high_in_score() -> None:
+    cid = uuid.uuid4()
+    rules = [_rule("issue.one", 1.0)]
+    known = score_flags(cid, [_flag("high", rule_key="issue.one")], rules)
+    unknown = score_flags(cid, [_flag("critical", rule_key="issue.one")], rules)
+    assert unknown.score == pytest.approx(known.score)
+    assert unknown.max_clause_severity == "high"
+
+
+def test_risk_weight_zero_clamped_to_one() -> None:
+    cid = uuid.uuid4()
+    rules = [_rule("issue.one", risk_weight=0.0)]
+    score = score_flags(cid, [_flag("low", rule_key="issue.one")], rules)
+    # Clamped weight 1: (1 x 1) / (9 x 1) = 1/9, not 0/0 or NaN.
+    assert score.score == pytest.approx(1.0 / 9.0)
+
+
+def test_risk_weight_above_ten_clamped_to_ten() -> None:
+    cid = uuid.uuid4()
+    rules = [_rule("issue.one", risk_weight=1000.0)]
+    score = score_flags(cid, [_flag("low", rule_key="issue.one")], rules)
+    # Clamped weight 10: (1 x 10) / (9 x 10) = 1/9, same as the weight=1 case.
+    assert score.score == pytest.approx(1.0 / 9.0)
+
+
+def test_dedup_same_clause_rule_red_line_keeps_highest_severity() -> None:
+    """A regex match (Layer 1) and an overlapping LLM extraction (Layer 2)
+    for the same clause/rule/red_line must not double the points."""
+    cid = uuid.uuid4()
+    clause_id = uuid.uuid4()
+    rules = [_rule("issue.one", risk_weight=1.0)]
+    flags = [
+        AnalysisFlag(
+            contract_id=cid,
+            flag_type="prohibited",
+            severity="medium",
+            source="deterministic",
+            clause_type="indemnification",
+            clause_id=clause_id,
+            rule_key="issue.one",
+            zone="yellow",
+        ),
+        AnalysisFlag(
+            contract_id=cid,
+            flag_type="prohibited",
+            severity="high",
+            source="llm",
+            clause_type="indemnification",
+            clause_id=clause_id,
+            rule_key="issue.one",
+            zone="red",
+        ),
+    ]
+    score = score_flags(cid, flags, rules)
+    # If both counted: (3 + 9) / 9 = 12/9 -> 1.0. Deduped to the high one
+    # alone: 9/9 = 1.0 too, so assert via max_clause_severity instead, which
+    # only survives dedup (not a sum) as exactly "high" with no trace of
+    # the medium duplicate.
+    assert score.max_clause_severity == "high"
+    assert score.red_count == 1
+
+
+def test_dedup_different_red_lines_on_same_rule_both_count() -> None:
+    cid = uuid.uuid4()
+    clause_id = uuid.uuid4()
+    rules = [_rule("issue.one", risk_weight=1.0)]
+    flags = [
+        AnalysisFlag(
+            contract_id=cid,
+            flag_type="prohibited",
+            severity="high",
+            source="deterministic",
+            clause_type="indemnification",
+            clause_id=clause_id,
+            rule_key="issue.one",
+            red_line_id=uuid.uuid4(),
+            zone="red",
+        ),
+        AnalysisFlag(
+            contract_id=cid,
+            flag_type="prohibited",
+            severity="high",
+            source="deterministic",
+            clause_type="indemnification",
+            clause_id=clause_id,
+            rule_key="issue.one",
+            red_line_id=uuid.uuid4(),
+            zone="red",
+        ),
+    ]
+    score = score_flags(cid, flags, rules)
+    assert score.red_count == 2
+
+
+def test_dedup_ungoverned_flags_by_clause_and_flag_type() -> None:
+    cid = uuid.uuid4()
+    clause_id = uuid.uuid4()
+    flags = [
+        AnalysisFlag(
+            contract_id=cid,
+            flag_type="vague",
+            severity="low",
+            source="llm",
+            clause_type="other",
+            clause_id=clause_id,
+            zone="yellow",
+        ),
+        AnalysisFlag(
+            contract_id=cid,
+            flag_type="vague",
+            severity="high",
+            source="llm",
+            clause_type="other",
+            clause_id=clause_id,
+            zone="yellow",
+        ),
+        # Different flag_type on the same clause is a distinct finding.
+        AnalysisFlag(
+            contract_id=cid,
+            flag_type="high_risk",
+            severity="high",
+            source="llm",
+            clause_type="other",
+            clause_id=clause_id,
+            zone="yellow",
+        ),
+    ]
+    score = score_flags(cid, flags, [])
+    # Two surviving ungoverned findings (vague, high_risk), each weight 1,
+    # both "high" after dedup/normalisation: (9 + 9) with no resolved
+    # rules -> fail-safe denominator path, still exercises the count.
+    assert score.yellow_count == 2
+
+
+def test_red_count_and_yellow_count_present() -> None:
+    cid = uuid.uuid4()
+    rules = [_rule("issue.one", 1.0)]
+    flags = [
+        _flag("high", "issue.one", zone="red", clause_type="a"),
+        _flag("low", "issue.one", zone="yellow", clause_type="b"),
+        _flag("low", "issue.one", zone="green", clause_type="c"),
+    ]
+    # Distinct clause_type alone doesn't make these distinct for dedup
+    # (clause_id is what matters) — give each a distinct clause_id so all
+    # three survive as separate findings.
+    for f in flags:
+        f.clause_id = uuid.uuid4()
+    score = score_flags(cid, flags, rules)
+    assert score.red_count == 1
+    assert score.yellow_count == 1
+
+
+def test_points_by_zone_breakdown() -> None:
+    cid = uuid.uuid4()
+    rules = [_rule("issue.one", 1.0)]
+    f1 = _flag("high", "issue.one", zone="red")
+    f1.clause_id = uuid.uuid4()
+    f2 = _flag("low", "issue.one", zone="yellow")
+    f2.clause_id = uuid.uuid4()
+    score = score_flags(cid, [f1, f2], rules)
+    assert score.points_by_zone["red"] == pytest.approx(9.0)
+    assert score.points_by_zone["yellow"] == pytest.approx(1.0)
+    assert "green" not in score.points_by_zone
+
+
+def test_no_flags_returns_zero_counts_and_empty_breakdown() -> None:
+    score = score_flags(uuid.uuid4(), [], [])
+    assert score.red_count == 0
+    assert score.yellow_count == 0
+    assert score.points_by_zone == {}
+
+
 def test_mixed_source_flags_all_contribute() -> None:
     cid = uuid.uuid4()
     rules = [_rule("issue.one", 1.0)]

@@ -39,6 +39,12 @@ def _build_response(run, gate: GateResult, pipeline: PipelineResult) -> RunRevie
     )
 
 
+@router.get("/review/runs", response_model=list[ReviewRunDTO])
+async def list_review_runs(session: SessionDep) -> list[ReviewRunDTO]:
+    runs = await review_run_repo.list_review_runs(session)
+    return [ReviewRunDTO.model_validate(r) for r in runs]
+
+
 @router.post("/review/run", response_model=RunReviewResponse, status_code=200)
 async def run_review(body: RunReviewRequest, session: SessionDep) -> RunReviewResponse:
     pipeline = await run_pipeline(session, body.contract_id, body.stance_mode)

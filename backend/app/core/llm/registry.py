@@ -73,3 +73,31 @@ def get_model_for_task(task: str, settings: Settings | None = None) -> str:
 
     tier = _TASK_TIER.get(task, "smart")
     return _TIER[tier]
+
+
+# ---------------------------------------------------------------------------
+# Task → sampling temperature
+#
+# Classification/extraction tasks are pinned to 0 so the same input can't
+# flip a zone or an extracted field between reruns. Creative tasks (drafting,
+# redline text, summaries, Q&A) are deliberately left out so they keep the
+# API default.
+# ---------------------------------------------------------------------------
+
+_TASK_TEMPERATURE: dict[str, float] = {
+    "clause_analysis": 0.0,
+    "playbook.rule_test": 0.0,
+    "chunk_classify": 0.0,
+    "entity_extract_simple": 0.0,
+    "section_label": 0.0,
+    "search.nl_to_filter": 0.0,
+    "obligation_extract": 0.0,
+}
+
+
+def get_temperature_for_task(task: str) -> float | None:
+    """Return the sampling temperature to pin for *task*, or ``None`` to leave
+    the API default untouched (used for tasks not listed in
+    ``_TASK_TEMPERATURE``, i.e. creative generation tasks).
+    """
+    return _TASK_TEMPERATURE.get(task)

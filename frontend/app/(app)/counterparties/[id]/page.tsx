@@ -8,16 +8,16 @@ import { DataTable } from '@/components/primitives/data-table';
 import { StatusBadge } from '@/components/primitives/status-badge';
 import { SeverityIndicator } from '@/components/primitives/severity-indicator';
 import { HoverCard } from '@/components/primitives/hover-card';
+import { StatTile } from '@/components/analytics/stat-tile';
+import { CounterpartyStatTile } from '@/components/counterparties/stat-tile';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { worstClauseSeverity } from '@/components/counterparties/risk';
 import type { ColumnDef } from '@/components/primitives/data-table';
-import type { ContractRow, RedlineHistoryItem, Severity } from '@/lib/api/types';
+import type { ContractRow, RedlineHistoryItem } from '@/lib/api/types';
 
-function riskToSeverity(score: number): Severity {
-  if (score >= 70) return 'high';
-  if (score >= 40) return 'medium';
-  return 'low';
-}
+const FETCH_LIMIT = 100;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Sub-component: fetches + renders redline history for one contract
 function ContractHistorySection({ contractId, counterpartyName }: { contractId: string; counterpartyName: string }) {
@@ -79,24 +79,37 @@ export default function CounterpartyProfilePage({
 }) {
   const { id } = use(params);
   const router = useRouter();
+  const isRealCounterpartyId = UUID_RE.test(id);
 
-  const contractsQuery = useContracts({ counterparty_id: id });
+  // When the id is a real counterparty_id, let the backend filter for us.
+  // Otherwise (the "unassigned" bucket) fetch the page and filter client-side.
+  const contractsQuery = useContracts(
+    isRealCounterpartyId ? { counterparty_id: id, limit: FETCH_LIMIT } : { limit: FETCH_LIMIT },
+  );
   const renewalsQuery = useRenewals();
   const runReview = useRunReview();
 
-  const contracts = useMemo(
-    () => contractsQuery.data?.items ?? [],
-    [contractsQuery.data],
-  );
+  const contracts = useMemo(() => {
+    const items = contractsQuery.data?.items ?? [];
+    return isRealCounterpartyId ? items : items.filter((c) => !c.counterparty_id);
+  }, [contractsQuery.data, isRealCounterpartyId]);
 
-  const counterpartyName = contracts[0]?.counterparty_display_name ?? decodeURIComponent(id);
+  const counterpartyName =
+    contracts[0]?.counterparty_name ?? (isRealCounterpartyId ? 'Counterparty' : 'Unassigned contracts');
+
   const totalValue = useMemo(
     () => contracts.reduce((sum, c) => sum + (c.value ?? 0), 0),
     [contracts],
   );
-  const avgRisk = useMemo(() => {
-    const scores = contracts.map((c) => c.risk_score).filter((s): s is number => s !== undefined);
-    return scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : undefined;
+  const worstSeverity = useMemo(
+    () => worstClauseSeverity(contracts.map((c) => c.max_clause_severity)),
+    [contracts],
+  );
+
+  const highestRiskContract = useMemo(() => {
+    const reviewed = contracts.filter((c) => typeof c.risk_score === 'number');
+    if (reviewed.length === 0) return undefined;
+    return reviewed.reduce((max, c) => ((c.risk_score ?? 0) > (max.risk_score ?? 0) ? c : max));
   }, [contracts]);
 
   const counterpartyContractIds = new Set(contracts.map((c) => c.id));
@@ -126,7 +139,7 @@ export default function CounterpartyProfilePage({
       header: 'Value',
       align: 'right',
       cell: (r) =>
-        r.value !== undefined ? (
+        r.value != null ? (
           `$${r.value.toLocaleString()}`
         ) : (
           <span className="text-muted-foreground">—</span>
@@ -139,7 +152,7 @@ export default function CounterpartyProfilePage({
         r.max_clause_severity ? (
           <SeverityIndicator severity={r.max_clause_severity} />
         ) : (
-          <span className="text-muted-foreground">—</span>
+          <span className="text-xs text-muted-foreground">—</span>
         ),
     },
   ];
@@ -149,26 +162,59 @@ export default function CounterpartyProfilePage({
   return (
     <div className="flex h-full flex-col gap-6 overflow-y-auto p-6">
       {/* Header */}
-      <div className="flex items-start justify-between">
-        <div>
-          <button
-            type="button"
-            onClick={() => router.push('/counterparties')}
-            className="mb-1 text-xs text-muted-foreground hover:underline"
-          >
-            ← Counterparties
-          </button>
-          <h1 className="text-xl font-semibold">{counterpartyName}</h1>
-          <div className="mt-1 flex items-center gap-4 text-sm text-muted-foreground">
-            <span>{contracts.length} contracts</span>
-            {totalValue > 0 && <span>${totalValue.toLocaleString()} total value</span>}
-            {avgRisk !== undefined && (
-              <span className="flex items-center gap-1">
-                Avg risk: <SeverityIndicator severity={riskToSeverity(avgRisk)} />
-              </span>
-            )}
-          </div>
-        </div>
+      <div>
+        <button
+          type="button"
+          onClick={() => router.push('/counterparties')}
+          className="mb-1 text-xs text-muted-foreground hover:underline"
+        >
+          ← Counterparties
+        </button>
+        <h1 className="text-xl font-semibold">{counterpartyName}</h1>
+        <p className="mt-0.5 text-sm text-muted-foreground">
+          Relationship overview across {contracts.length} contract{contracts.length !== 1 ? 's' : ''}
+        </p>
+      </div>
+
+      {/* Key stats */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <StatTile label="Total contracts" value={contracts.length} />
+        <CounterpartyStatTile
+          label="Avg risk"
+          value={
+            worstSeverity ? (
+              <SeverityIndicator severity={worstSeverity} />
+            ) : (
+              <span className="text-base font-normal text-muted-foreground">Not reviewed</span>
+            )
+          }
+        />
+        <CounterpartyStatTile
+          label="Highest-risk contract"
+          value={
+            highestRiskContract ? (
+              <button
+                type="button"
+                className="truncate text-left text-base font-semibold hover:underline"
+                onClick={() => router.push(`/contracts/${highestRiskContract.id}`)}
+              >
+                {highestRiskContract.title}
+              </button>
+            ) : (
+              <span className="text-base font-normal text-muted-foreground">Not reviewed</span>
+            )
+          }
+        />
+        <CounterpartyStatTile
+          label="Total value"
+          value={
+            totalValue > 0 ? (
+              `$${totalValue.toLocaleString()}`
+            ) : (
+              <span className="text-base font-normal text-muted-foreground">No values recorded</span>
+            )
+          }
+        />
       </div>
 
       {/* Contracts table */}

@@ -162,15 +162,19 @@ export interface ContractDetail {
 export interface ContractRow {
   id: string;
   title: string;
-  contract_type?: string;
-  counterparty_display_name?: string;
+  source_format?: string;
+  contract_type?: string | null;
+  counterparty_id?: string | null;
+  counterparty_name?: string | null;
+  counterparty_display_name?: string | null;
   paper_origin: PaperOrigin;
   status: ContractStatus;
-  effective_date?: string;
-  expiry_date?: string;
-  value?: number;
-  risk_score?: number;
-  max_clause_severity?: Severity;
+  effective_date?: string | null;
+  expiry_date?: string | null;
+  value?: number | null;
+  risk_score?: number | null;
+  max_clause_severity?: Severity | null;
+  created_at?: string;
 }
 
 // `GET /api/documents/{id}/clauses`. `id` is a real UUID (not the old
@@ -214,6 +218,9 @@ export interface Flag {
   char_end?: number;
   detail: Record<string, unknown>;
   matched_rule_id?: string;
+  rule_key?: string;
+  zone?: string;
+  red_line_id?: string | null;
 }
 
 export interface Risk {
@@ -221,6 +228,7 @@ export interface Risk {
   max_clause_severity: Severity;
   weights_version?: string;
   per_clause?: { clause_id: string; score: number }[];
+  max_zone?: string;
 }
 
 export interface AnalysisResult {
@@ -628,6 +636,17 @@ export interface ReviewRun {
   status: ReviewRunStatus;
   started_at: string;
   completed_at?: string;
+  flags_count?: number;
+  risk_score?: number | null;
+}
+
+export interface RunReviewResponse {
+  run: ReviewRun;
+  gate_decision: GateDecision;
+  gate_reason: Record<string, unknown>;
+  redlines: unknown[];
+  flags_count: number;
+  risk_score: number | null;
 }
 
 export interface ChangeSet {
@@ -643,10 +662,18 @@ export interface ChangeSet {
 export interface RenewalRow {
   contract_id: string;
   title: string;
+  contract_type?: string | null;
+  counterparty_id?: string | null;
+  counterparty_name?: string | null;
   expiry_date: string;
   days_remaining: number;
+  auto_renewal?: boolean | null;
+  renewal_notice_days?: number | null;
   risk_score?: number;
-  recommendation?: string;
+  max_clause_severity?: Severity | null;
+  renewal_recommendation?: string | null;
+  recommendation?: string | null;
+  contract_status?: ContractStatus | null;
 }
 
 // ─── Analytics response types ─────────────────────────────────────────────────
@@ -670,9 +697,8 @@ export interface ContractValueRow {
   contract_type: string | null;
   counterparty_id: string | null;
   counterparty_name: string | null;
-  total_value: string | null;
+  total_value_amount: string | null;
   currency: string | null;
-  annual_value: string | null;
   effective_date: string | null;
   expiry_date: string | null;
   status: ContractStatus;
@@ -687,10 +713,25 @@ export interface AnalyticsTabular {
 
 export type AnalyticsIntelligence = Record<string, unknown>;
 
+export interface IntelligenceRow {
+  contract_id: string;
+  title: string;
+  contract_type?: string | null;
+  counterparty_name?: string | null;
+  effective_date?: string | null;
+  expiry_date?: string | null;
+  risk_score?: number | null;
+  max_clause_severity?: Severity | null;
+  status?: string | null;
+}
+
 export interface HealthStatus {
   db: boolean;
   embedding_model: boolean;
-  object_storage: boolean;
+  storage: boolean;
+  status?: string;
+  db_schema?: string;
+  db_schema_exists?: boolean;
 }
 
 export interface ComplianceCheckResult {

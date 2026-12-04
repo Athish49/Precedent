@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 import app.core.llm.gateway as gw_module
 from app.core.llm.errors import LLMError
-from app.core.llm.registry import get_model_for_task
+from app.core.llm.registry import get_model_for_task, get_temperature_for_task
 from tests.fake_llm import FakeLLMGateway
 
 # ---------------------------------------------------------------------------
@@ -52,6 +52,15 @@ class TestRegistry:
         settings.llm_tier_override = None
         model = get_model_for_task("chunk_classify", settings=settings)
         assert "haiku" in model.lower()
+
+    def test_temperature_zero_for_clause_analysis(self) -> None:
+        assert get_temperature_for_task("clause_analysis") == 0.0
+
+    def test_temperature_none_for_drafting(self) -> None:
+        assert get_temperature_for_task("drafting_clause") is None
+
+    def test_temperature_none_for_unknown_task(self) -> None:
+        assert get_temperature_for_task("totally_unknown_task") is None
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +236,42 @@ class TestGatewayCallStructured:
         system = call_kwargs.get("system")
         assert isinstance(system, list), "system should be a list of blocks when cache_prefix set"
         assert system[0].get("cache_control") == {"type": "ephemeral"}
+
+    def test_temperature_pinned_for_classification_task(self) -> None:
+        expected = _ClauseResult(clause_type="liability", risk_level=5)
+        mock_response = _make_parsed_response(expected)
+
+        with patch.object(gw_module, "_build_client") as mock_build:
+            mock_client = MagicMock()
+            mock_client.beta.messages.parse.return_value = mock_response
+            mock_build.return_value = mock_client
+
+            gw_module.call_structured(
+                "clause_analysis",
+                [{"role": "user", "content": "Analyse."}],
+                _ClauseResult,
+            )
+
+        call_kwargs = mock_client.beta.messages.parse.call_args.kwargs
+        assert call_kwargs.get("temperature") == 0.0
+
+    def test_temperature_absent_for_creative_task(self) -> None:
+        expected = _ClauseResult(clause_type="liability", risk_level=5)
+        mock_response = _make_parsed_response(expected)
+
+        with patch.object(gw_module, "_build_client") as mock_build:
+            mock_client = MagicMock()
+            mock_client.beta.messages.parse.return_value = mock_response
+            mock_build.return_value = mock_client
+
+            gw_module.call_structured(
+                "drafting_clause",
+                [{"role": "user", "content": "Draft."}],
+                _ClauseResult,
+            )
+
+        call_kwargs = mock_client.beta.messages.parse.call_args.kwargs
+        assert "temperature" not in call_kwargs
 
 
 # ---------------------------------------------------------------------------

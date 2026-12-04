@@ -11,6 +11,7 @@ const HEALTH_LABELS: Record<string, string> = {
   db: 'Database',
   embedding_model: 'Embedding Model',
   object_storage: 'Object Storage',
+  storage: 'Object Storage',
 };
 
 const ENV_CONFIG = [
@@ -70,7 +71,9 @@ export default function SettingsPage() {
           </div>
         ) : healthQuery.data ? (
           <div className="grid grid-cols-3 gap-3">
-            {(Object.entries(healthQuery.data) as [string, boolean][]).map(([key, isUp]) => (
+            {(Object.entries(healthQuery.data) as [string, unknown][])
+              .filter(([, v]) => typeof v === 'boolean')
+              .map(([key, isUp]) => (
               <div key={key} className="rounded-lg border border-border p-3 text-center">
                 <div
                   className={cn(
@@ -78,7 +81,7 @@ export default function SettingsPage() {
                     isUp ? 'bg-green-500' : 'bg-destructive'
                   )}
                 />
-                <p className="text-xs font-medium">{HEALTH_LABELS[key] ?? key}</p>
+                <p className="text-xs font-medium">{HEALTH_LABELS[key] ?? key.replace(/_/g, ' ')}</p>
                 <Badge variant={isUp ? 'default' : 'destructive'} className="mt-1 text-xs">
                   {isUp ? 'Up' : 'Down'}
                 </Badge>

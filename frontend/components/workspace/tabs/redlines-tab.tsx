@@ -57,7 +57,7 @@ export function RedlinesTab({ contractId }: RedlinesTabProps) {
 
   function handleRunReview() {
     runReview.mutate(contractId, {
-      onSuccess: (data) => setRunId(data.id),
+      onSuccess: (data) => setRunId(String(data.run.id)),
     });
   }
 
@@ -77,7 +77,17 @@ export function RedlinesTab({ contractId }: RedlinesTabProps) {
     });
   }
 
-  const redlines = redlinesQuery.data ?? [];
+  // `GET /redlines/{contractId}` actually responds `{ redlines: [...] }`,
+  // not a bare array — `useRedlines` (lib/api/hooks.ts, read-only here)
+  // types it as `Redline[]` regardless, so `.data` can be that wrapper
+  // object at runtime. Unwrap defensively rather than crashing on
+  // `.map is not a function`; see NEEDED CHANGES.
+  const redlinesRaw = redlinesQuery.data as unknown;
+  const redlines: Redline[] = Array.isArray(redlinesRaw)
+    ? redlinesRaw
+    : Array.isArray((redlinesRaw as { redlines?: unknown })?.redlines)
+      ? ((redlinesRaw as { redlines: Redline[] }).redlines)
+      : [];
   const history = historyQuery.data ?? [];
 
   return (

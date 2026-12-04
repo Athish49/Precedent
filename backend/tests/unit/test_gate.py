@@ -81,6 +81,7 @@ def _make_pipeline(
     flags: list[FlagDTO] | None = None,
     redlines: list[RedlineDTO] | None = None,
     pinned_version_ids: list[uuid.UUID] | None = None,
+    review_run_id: uuid.UUID | None = None,
 ) -> PipelineResult:
     contract_id = uuid.uuid4()
     risk = RiskDTO(score=0.0, max_clause_severity=None, weights_version="v2", max_zone=None)
@@ -89,6 +90,7 @@ def _make_pipeline(
         analysis=AnalysisResult(flags=flags or [], risk=risk),
         redlines=redlines or [],
         stance_mode="balanced",
+        review_run_id=review_run_id or uuid.uuid4(),
         pinned_version_ids=pinned_version_ids or [],
     )
 
@@ -96,6 +98,7 @@ def _make_pipeline(
 def _make_run() -> MagicMock:
     run = MagicMock()
     run.id = uuid.uuid4()
+    run.playbook_version_ids = None
     return run
 
 
@@ -118,14 +121,18 @@ async def _run_gate(
     """Run evaluate_gate with every repo it touches mocked.
 
     Returns ``(result, mock_review_run_repo)`` — the latter so tests can
-    inspect what ``create_review_run`` was actually called with (e.g. the
-    ``ReviewRun.playbook_version_ids`` it set before persisting).
+    inspect the run object ``evaluate_gate`` fetched and mutated (e.g. the
+    ``ReviewRun.playbook_version_ids`` it set before persisting). Task 4.4:
+    ``evaluate_gate`` no longer creates the row — it fetches the one
+    ``run_pipeline`` already created (by ``pipeline.review_run_id``), so the
+    mock run's id is pinned to that to keep the fixture internally consistent.
     """
     session = AsyncMock()
     run = run or _make_run()
+    run.id = pipeline.review_run_id
 
     mock_review_run_repo = MagicMock()
-    mock_review_run_repo.create_review_run = AsyncMock(return_value=run)
+    mock_review_run_repo.get_review_run = AsyncMock(return_value=run)
     mock_review_run_repo.complete_review_run = AsyncMock(return_value=run)
 
     mock_contract_repo = MagicMock()
@@ -145,15 +152,23 @@ async def _run_gate(
     mock_playbook_repo.get_rule_position = AsyncMock(side_effect=get_rule_position or _none)
     mock_playbook_repo.get_red_line = AsyncMock(side_effect=get_red_line or _none)
 
+    mock_exception_repo = MagicMock()
+
+    async def _create_exception(_session, exception):
+        return exception
+
+    mock_exception_repo.create_exception = AsyncMock(side_effect=_create_exception)
+
     with (
         patch(f"{_MODULE}.review_run_repo", mock_review_run_repo),
         patch(f"{_MODULE}.contract_repo", mock_contract_repo),
         patch(f"{_MODULE}.authority_repo", mock_authority_repo),
         patch(f"{_MODULE}.playbook_repo", mock_playbook_repo),
+        patch(f"{_MODULE}.exception_repo", mock_exception_repo),
     ):
         result = await evaluate_gate(session, pipeline)
 
-    return result, mock_review_run_repo
+    return result, mock_review_run_repo, mock_exception_repo
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +179,7 @@ async def _run_gate(
 @pytest.mark.asyncio
 async def test_auto_applied_when_no_flags():
     pipeline = _make_pipeline(flags=[])
-    result, mock_repo = await _run_gate(pipeline)
+    result, mock_repo, _ = await _run_gate(pipeline)
 
     assert isinstance(result, GateResult)
     assert result.gate_decision == "auto_applied"
@@ -178,7 +193,7 @@ async def test_auto_applied_when_flags_have_no_zone():
     """Flags that never went through the evaluator (e.g. a vagueness flag
     with no rule binding) must not force routing."""
     pipeline = _make_pipeline(flags=[_make_flag(zone=None), _make_flag(zone=None)])
-    result, _ = await _run_gate(pipeline)
+    result, _, _exc_repo = await _run_gate(pipeline)
     assert result.gate_decision == "auto_applied"
 
 
@@ -190,13 +205,13 @@ async def test_green_only_contract_auto_applies():
     pipeline = _make_pipeline(
         flags=[_make_flag(severity="low", zone="green"), _make_flag(severity="low", zone="green")]
     )
-    result, mock_repo = await _run_gate(pipeline)
+    result, mock_repo, _ = await _run_gate(pipeline)
 
     assert result.gate_decision == "auto_applied"
     assert result.gate_reason["worst_zone"] == "green"
     # Green never needs an approver, so the gate must not have reached any
     # approver-resolution repo call.
-    mock_repo.create_review_run.assert_called_once()
+    mock_repo.get_review_run.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +232,7 @@ async def test_yellow_zone_routes_to_position_approver():
     position = MagicMock(approver_role_id=role_id)
     role = MagicMock(key="commercial_counsel", default_sla_hours=24)
 
-    result, _ = await _run_gate(
+    result, _, _exc_repo = await _run_gate(
         pipeline,
         contract=MagicMock(context={}),
         get_rule_position=lambda _s, pid: position if pid == position_id else None,
@@ -260,7 +275,7 @@ async def test_yellow_zone_falls_back_to_escalation_matrix():
     )
     role = MagicMock(key="deal_desk", default_sla_hours=8)
 
-    result, _ = await _run_gate(
+    result, _, _exc_repo = await _run_gate(
         pipeline,
         contract=MagicMock(context={}),
         get_rule=lambda _s, rid: rule if rid == rule_id else None,
@@ -283,7 +298,7 @@ async def test_yellow_zone_falls_back_to_escalation_matrix():
 @pytest.mark.asyncio
 async def test_red_zone_escalates():
     pipeline = _make_pipeline(flags=[_make_flag(severity="high", zone="red")])
-    result, _ = await _run_gate(pipeline, contract=MagicMock(context={}))
+    result, _, _exc_repo = await _run_gate(pipeline, contract=MagicMock(context={}))
 
     assert result.gate_decision == "escalated"
     assert result.gate_reason["worst_zone"] == "red"
@@ -298,7 +313,7 @@ async def test_red_zone_with_no_approver_configured_still_returns_a_decision():
         flags=[_make_flag(severity="high", zone="red", clause_type="limitation_of_liability")]
     )
 
-    result, _ = await _run_gate(
+    result, _, _exc_repo = await _run_gate(
         pipeline, contract=MagicMock(context={}), escalation_policies=[]
     )
 
@@ -352,7 +367,7 @@ async def test_block_red_line_forces_general_counsel():
         priority=1,
     )
 
-    result, _ = await _run_gate(
+    result, _, _exc_repo = await _run_gate(
         pipeline,
         contract=MagicMock(context={}),
         get_red_line=lambda _s, rid: red_line if rid == red_line_id else None,
@@ -379,7 +394,7 @@ async def test_block_red_line_forces_general_counsel_even_without_a_role_row():
     )
     red_line = MagicMock(action="block", key="no_unlimited_liability", approver_role_id=None)
 
-    result, _ = await _run_gate(
+    result, _, _exc_repo = await _run_gate(
         pipeline,
         contract=MagicMock(context={}),
         get_red_line=lambda _s, rid: red_line if rid == red_line_id else None,
@@ -435,7 +450,7 @@ async def test_escalation_matrix_prefers_most_specific_over_priority():
         global_role_id: MagicMock(key="general_counsel", default_sla_hours=48),
     }
 
-    result, _ = await _run_gate(
+    result, _, _exc_repo = await _run_gate(
         pipeline,
         contract=MagicMock(context={}),
         get_rule=lambda _s, rid: rule if rid == rule_id else None,
@@ -457,7 +472,7 @@ async def test_quality_failure_forces_escalated_even_on_green_zone():
         flags=[_make_flag(severity="low", zone="green")],
         redlines=[_make_redline_dto(rationale={"interference_detected": True})],
     )
-    result, _ = await _run_gate(pipeline)
+    result, _, _exc_repo = await _run_gate(pipeline)
 
     assert result.gate_decision == "escalated"
     assert result.gate_reason["quality_failure"] is True
@@ -469,7 +484,7 @@ async def test_quality_failure_forces_escalated_with_no_flags_at_all():
     pipeline = _make_pipeline(
         flags=[], redlines=[_make_redline_dto(rationale={"interference_detected": True})]
     )
-    result, _ = await _run_gate(pipeline)
+    result, _, _exc_repo = await _run_gate(pipeline)
 
     assert result.gate_decision == "escalated"
     assert result.gate_reason["worst_zone"] is None
@@ -482,7 +497,7 @@ async def test_no_quality_failure_does_not_escalate_green_zone():
         flags=[_make_flag(severity="low", zone="green")],
         redlines=[_make_redline_dto(rationale={"interference_detected": False})],
     )
-    result, _ = await _run_gate(pipeline)
+    result, _, _exc_repo = await _run_gate(pipeline)
     assert result.gate_decision == "auto_applied"
 
 
@@ -496,9 +511,9 @@ async def test_playbook_version_ids_recorded_on_review_run():
     v1, v2 = uuid.uuid4(), uuid.uuid4()
     pipeline = _make_pipeline(flags=[], pinned_version_ids=[v1, v2])
 
-    _, mock_repo = await _run_gate(pipeline)
+    _, mock_repo, _ = await _run_gate(pipeline)
 
-    created_run = mock_repo.create_review_run.call_args.args[1]
+    created_run = mock_repo.get_review_run.return_value
     assert created_run.playbook_version_ids == [str(v1), str(v2)]
 
 
@@ -506,7 +521,93 @@ async def test_playbook_version_ids_recorded_on_review_run():
 async def test_no_pinned_versions_records_none():
     pipeline = _make_pipeline(flags=[], pinned_version_ids=[])
 
-    _, mock_repo = await _run_gate(pipeline)
+    _, mock_repo, _ = await _run_gate(pipeline)
 
-    created_run = mock_repo.create_review_run.call_args.args[1]
+    created_run = mock_repo.get_review_run.return_value
     assert created_run.playbook_version_ids is None
+
+
+# ---------------------------------------------------------------------------
+# Approval requests (task 4.6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_yellow_zone_creates_approval_request():
+    """A yellow decision persists one ``playbook_exception`` request row,
+    status 'requested', for the worst-zone flag."""
+    position_id = uuid.uuid4()
+    role_id = uuid.uuid4()
+    flag = _make_flag(severity="medium", zone="yellow", position_id=position_id, rule_key="rk.1")
+    pipeline = _make_pipeline(flags=[flag])
+
+    position = MagicMock(approver_role_id=role_id)
+    role = MagicMock(id=role_id, key="commercial_counsel", default_sla_hours=24)
+    result, _, exc_repo = await _run_gate(
+        pipeline,
+        contract=MagicMock(context={}),
+        get_rule_position=lambda _s, pid: position if pid == position_id else None,
+        get_approver_role=lambda _s, rid: role if rid == role_id else None,
+    )
+
+    assert result.gate_decision == "needs_approval"
+    exc_repo.create_exception.assert_awaited_once()
+    created = exc_repo.create_exception.await_args.args[1]
+    assert created.status == "requested"
+    assert created.flag_id == flag.id
+    assert created.rule_key == "rk.1"
+    assert created.approver_role_id == role_id
+
+
+@pytest.mark.asyncio
+async def test_no_approver_configured_creates_unassigned_request():
+    """When nothing resolves an approver, the request row is still created,
+    with a null role and status 'unassigned' instead of a fabricated role."""
+    flag = _make_flag(severity="medium", zone="yellow", rule_key="rk.2")
+    pipeline = _make_pipeline(flags=[flag])
+
+    result, _, exc_repo = await _run_gate(pipeline, contract=MagicMock(context={}))
+
+    assert result.gate_decision == "needs_approval"
+    exc_repo.create_exception.assert_awaited_once()
+    created = exc_repo.create_exception.await_args.args[1]
+    assert created.status == "unassigned"
+    assert created.approver_role_id is None
+
+
+@pytest.mark.asyncio
+async def test_block_red_line_request_routes_to_general_counsel():
+    """A ``block`` red line escalates to general_counsel and the approval
+    request created for it carries that resolved role, not a null one."""
+    red_line_id = uuid.uuid4()
+    gc_role_id = uuid.uuid4()
+    flag = _make_flag(severity="high", zone="red", red_line_id=red_line_id, rule_key="rk.3")
+    pipeline = _make_pipeline(flags=[flag])
+    red_line = MagicMock(action="block")
+    gc_role = MagicMock(id=gc_role_id, key="general_counsel", default_sla_hours=4)
+
+    result, _, exc_repo = await _run_gate(
+        pipeline,
+        contract=MagicMock(context={}),
+        get_red_line=lambda _s, rid: red_line if rid == red_line_id else None,
+        get_approver_role_by_key=lambda _s, key: gc_role if key == "general_counsel" else None,
+    )
+
+    assert result.gate_decision == "escalated"
+    exc_repo.create_exception.assert_awaited_once()
+    created = exc_repo.create_exception.await_args.args[1]
+    assert created.status == "requested"
+    assert created.approver_role_id == gc_role_id
+
+
+@pytest.mark.asyncio
+async def test_distinct_rule_clause_pairs_each_get_their_own_request():
+    """Two worst-zone flags on different clauses/rules get two request
+    rows, not one collapsed row."""
+    flag_a = _make_flag(severity="medium", zone="yellow", rule_key="rk.a")
+    flag_b = _make_flag(severity="medium", zone="yellow", rule_key="rk.b")
+    pipeline = _make_pipeline(flags=[flag_a, flag_b])
+
+    _, _, exc_repo = await _run_gate(pipeline, contract=MagicMock(context={}))
+
+    assert exc_repo.create_exception.await_count == 2

@@ -11,7 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.db.base import get_session_factory
-from app.db.repositories import analysis_repo, clause_repo, contract_repo, nms_repo, redline_repo
+from app.db.repositories import (
+    analysis_repo,
+    clause_repo,
+    contract_repo,
+    nms_repo,
+    redline_repo,
+)
 from app.schemas.analysis import FlagDTO
 from app.schemas.redline import (
     DecisionRequest,
@@ -20,6 +26,7 @@ from app.schemas.redline import (
     RedlineDTO,
     RefineRequest,
 )
+from app.services.contract_analysis.party_role import derive_party_role
 from app.services.playbook import routing
 from app.services.redline import ladder, llm_call, operations, persist, render, stance
 
@@ -54,10 +61,19 @@ async def generate_redlines(
     raw_flags = await analysis_repo.get_flags_for_contract(session, contract_id)
     flags = [FlagDTO.model_validate(f) for f in raw_flags]
 
+    # Task 4.7: this route has no review_run/pipeline wrapper of its own, but
+    # it still regenerates against the contract's current analysis_run (if
+    # one exists yet — task 4.3) so idempotent clearing below is scoped to
+    # it, and so new redlines carry provenance consistent with the pipeline's
+    # own path (task 4.4) instead of a NULL analysis_run_id.
+    current_run = await analysis_repo.get_current_run(session, contract_id)
+    analysis_run_id = current_run.id if current_run is not None else None
+
+    party_role, _party_role_guessed = await derive_party_role(session, contract)
     resolved = await routing.resolve(
         session,
         contract_type,
-        contract.party_role or "vendor",
+        party_role,
         contract.paper_origin,
         contract.context,
     )
@@ -99,6 +115,13 @@ async def generate_redlines(
         )
         render_result = render.render(clause.text, redline_out.replacement_text, flag)
 
+        # Task 4.7: clear this flag's prior redline within the current run
+        # before inserting the new one, so calling this endpoint twice
+        # yields one redline per flag, not a growing pile. decision_event
+        # has no FK to redline, so this never drops decision history.
+        if analysis_run_id is not None:
+            await redline_repo.delete_redline_for_flag_in_run(session, analysis_run_id, flag.id)
+
         redline, _ = await persist.persist_redline(
             session,
             contract_id,
@@ -109,6 +132,7 @@ async def generate_redlines(
             render_result,
             body.stance_mode,
             preferred_language,
+            analysis_run_id=analysis_run_id,
             rule=rule,
             preferred_position=preferred_position,
             matched_objection=matched_objection,

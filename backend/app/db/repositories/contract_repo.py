@@ -4,10 +4,11 @@ import uuid
 from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.models.analysis import RiskScore
 from app.db.models.contract import Contract, ContractMetadata, ContractVersion, Party
 from app.db.models.party_link import ContractParty, ContractSignatory
 
@@ -98,6 +99,99 @@ async def list_contracts(
     items = list(list_result.scalars().all())
 
     return items, total
+
+
+async def list_contracts_enriched(
+    session: AsyncSession,
+    *,
+    contract_type: str | None = None,
+    counterparty_id: uuid.UUID | None = None,
+    status: str | None = None,
+    effective_date_from: date | None = None,
+    effective_date_to: date | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict], int]:
+    """Like list_contracts but joins Party, ContractMetadata and the latest
+    contract-level RiskScore for richer summary rows.
+    """
+    latest_risk = (
+        select(RiskScore.score, RiskScore.max_clause_severity)
+        .where(RiskScore.contract_id == Contract.id, RiskScore.clause_id.is_(None))
+        .order_by(RiskScore.created_at.desc())
+        .limit(1)
+        .lateral()
+    )
+    base = (
+        select(
+            Contract,
+            Party.display_name.label("counterparty_name"),
+            ContractMetadata.effective_date,
+            ContractMetadata.expiry_date,
+            ContractMetadata.total_value_amount,
+            latest_risk.c.score,
+            latest_risk.c.max_clause_severity,
+        )
+        .outerjoin(ContractMetadata, Contract.id == ContractMetadata.contract_id)
+        .outerjoin(Party, Contract.counterparty_id == Party.id)
+        .outerjoin(latest_risk, true())
+    )
+    base = _build_contract_filters(
+        base,
+        contract_type=contract_type,
+        counterparty_id=counterparty_id,
+        status=status,
+        effective_date_from=effective_date_from,
+        effective_date_to=effective_date_to,
+    )
+
+    count_stmt = select(func.count()).select_from(
+        select(Contract)
+        .outerjoin(ContractMetadata, Contract.id == ContractMetadata.contract_id)
+        .where(True)
+        .subquery()
+    )
+    # Simple count on the base query
+    count_base = (
+        select(func.count())
+        .select_from(Contract)
+        .outerjoin(ContractMetadata, Contract.id == ContractMetadata.contract_id)
+    )
+    count_base = _build_contract_filters(
+        count_base,
+        contract_type=contract_type,
+        counterparty_id=counterparty_id,
+        status=status,
+        effective_date_from=effective_date_from,
+        effective_date_to=effective_date_to,
+    )
+    count_result = await session.execute(count_base)
+    total = count_result.scalar_one()
+
+    list_stmt = base.limit(limit).offset(offset)
+    result = await session.execute(list_stmt)
+    rows = result.all()
+
+    enriched = []
+    for row in rows:
+        contract = row[0]
+        enriched.append({
+            "id": contract.id,
+            "title": contract.title,
+            "source_format": contract.source_format,
+            "paper_origin": contract.paper_origin,
+            "status": contract.status,
+            "contract_type": contract.contract_type,
+            "counterparty_id": contract.counterparty_id,
+            "counterparty_name": row[1],
+            "effective_date": row[2],
+            "expiry_date": row[3],
+            "value": row[4],
+            "risk_score": row[5],
+            "max_clause_severity": row[6],
+            "created_at": contract.created_at,
+        })
+    return enriched, total
 
 
 async def update_contract(session: AsyncSession, contract_id: uuid.UUID, **kwargs: object) -> Contract | None:

@@ -233,10 +233,11 @@ async def _create_exception_for_acceptance(
     ``position.approver_role_id`` is already a resolved ``approver_role.id``
     FK on ``rule_position`` (not a bare key string), so it is used directly
     rather than re-resolved through ``authority_repo`` — see this task's
-    report for that judgment call. ``approved_by`` is a placeholder: this
-    row is created in ``requested`` status, before anyone has approved it;
-    the actual approver identity belongs to the (not-yet-built) approval
-    workflow that moves it to ``approved``/``rejected``.
+    report for that judgment call. ``approved_by``/``approved_at`` stay
+    unset (task 4.6): this row is created in ``requested`` status, before
+    anyone has approved it; the actual approver identity belongs to the
+    (not-yet-built) approval workflow that moves it to
+    ``approved``/``rejected`` and fills those columns in for real.
     """
     rule_key = rule.rule_key if rule is not None and rule.rule_key else str(position.rule_id)
     exception = PlaybookException(
@@ -248,7 +249,6 @@ async def _create_exception_for_acceptance(
         zone=position.zone,
         agreed_text=final_text or redline.replacement_text,
         approver_role_id=position.approver_role_id,
-        approved_by="pending",
         rationale=f"Accepted '{position.label}' ({position.zone} zone) for rule {rule_key}.",
         status="requested",
     )

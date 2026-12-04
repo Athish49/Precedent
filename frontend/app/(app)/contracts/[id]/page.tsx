@@ -53,7 +53,7 @@ function WorkspaceLayout({ contractId }: WorkspaceLayoutProps) {
           onClick={() => setInspectorOpen((v) => !v)}
           aria-label={inspectorOpen ? 'Collapse inspector' : 'Expand inspector'}
           className="absolute right-0 top-1/2 z-20 flex -translate-y-1/2 translate-x-1/2 items-center justify-center size-5 rounded-full border border-border bg-background shadow-sm hover:bg-muted"
-          style={{ right: inspectorOpen ? '20rem' : 0 }}
+          style={{ right: inspectorOpen ? '24rem' : 0 }}
         >
           {inspectorOpen ? (
             <ChevronRightIcon className="size-3" />
@@ -66,10 +66,10 @@ function WorkspaceLayout({ contractId }: WorkspaceLayoutProps) {
         <div
           className={cn(
             'shrink-0 overflow-hidden border-l border-border transition-all duration-200',
-            inspectorOpen ? 'w-80' : 'w-0'
+            inspectorOpen ? 'w-96' : 'w-0'
           )}
         >
-          <div className="h-full w-80">
+          <div className="h-full w-96">
             <InspectorShell contractId={contractId} />
           </div>
         </div>

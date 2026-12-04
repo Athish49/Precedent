@@ -42,6 +42,7 @@ playbook's rule with the same key.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any
 
@@ -49,7 +50,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.playbook import Playbook
 from app.db.repositories import playbook_repo
-from app.schemas.playbook import ResolvedRule, ResolveResponse
+from app.schemas.playbook import ContextNotice, ResolvedRule, ResolveResponse
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Pure predicates
@@ -82,6 +85,154 @@ def matches(condition: dict[str, Any] | None, context: dict[str, Any] | None) ->
         if not any(value in allowed_values for value in actual_values):
             return False
     return True
+
+
+def _match_with_missing_keys(
+    condition: dict[str, Any] | None, context: dict[str, Any] | None
+) -> tuple[bool, list[str]]:
+    """Like :func:`matches`, but tells a missing context key apart from a
+    present-but-non-matching one (task 2.1 / C9).
+
+    A key the deal's *context* never supplies is unknown, not a mismatch —
+    treating it as a silent "does not apply" (the old behaviour) can drop a
+    rule's whole coverage just because nobody recorded that one fact yet.
+    This still fails closed: it does not count a missing key as a match,
+    it keeps the rule and reports the key as missing so the caller can
+    flag it, while a key that *is* present and genuinely does not satisfy
+    the condition still means "does not match" exactly as before.
+
+    Returns ``(matches, missing_keys)``. ``matches`` is ``True`` iff no
+    present key failed the comparison (missing keys never fail it alone).
+    Only used for rule-level ``applies_when`` in :func:`resolve` today —
+    overlay-playbook selection and other callers keep using :func:`matches`
+    unchanged, since fail-open there would mean an overlay applies to every
+    deal regardless of missing context, which is a different (and much
+    larger) behaviour change than this task covers.
+    """
+    if not condition:
+        return True, []
+    context = context or {}
+    missing_keys: list[str] = []
+    ok = True
+    for key, allowed in condition.items():
+        allowed_values = allowed if isinstance(allowed, (list, tuple, set)) else [allowed]
+        if key not in context or context[key] is None:
+            missing_keys.append(key)
+            continue
+        actual = context[key]
+        actual_values = actual if isinstance(actual, (list, tuple, set)) else [actual]
+        if not any(value in allowed_values for value in actual_values):
+            ok = False
+    return ok, missing_keys
+
+
+# ---------------------------------------------------------------------------
+# Overlay stricter-or-equal guard (task 2.6 / N14)
+# ---------------------------------------------------------------------------
+
+_ZONE_STRICTNESS: dict[str, int] = {"green": 0, "yellow": 1, "red": 2}
+
+
+def _zone_strictness(zone: str | None) -> int:
+    """Higher is stricter. An unset or unrecognised zone is treated as the
+    strictest (red) -- the same fail-safe convention the evaluator itself
+    uses for a missing ``default_zone`` -- so a candidate rule can never be
+    judged "looser" just because it left this blank."""
+    return _ZONE_STRICTNESS.get(zone, _ZONE_STRICTNESS["red"])
+
+
+def _stricter_numeric_limit(direction: str | None, mine: Any, theirs: Any) -> Any:
+    """The stricter of two parameter limits along one axis (``green_limit``
+    or ``yellow_limit``), or ``None`` when there is nothing stricter to
+    adopt: nothing comparable on *theirs*, or *mine* is already at least as
+    strict. Only plain numbers are compared -- a non-numeric or missing
+    limit on *theirs* is left alone rather than guessed at; a missing limit
+    on *mine* while *theirs* has one is always "theirs is stricter" (no
+    limit at all is looser than having one)."""
+    if not isinstance(theirs, (int, float)) or isinstance(theirs, bool):
+        return None
+    if not isinstance(mine, (int, float)) or isinstance(mine, bool):
+        return theirs
+    stricter = max(mine, theirs) if direction == "higher_is_better" else min(mine, theirs)
+    return stricter if stricter != mine else None
+
+
+def merge_rule_strictness(winning: ResolvedRule, candidate: Any) -> tuple[ResolvedRule, list[str]]:
+    """When *winning* (already merged, from the higher-precedence playbook)
+    shares a ``rule_key`` with *candidate* (a lower-precedence playbook's
+    rule for the same key that would otherwise simply be discarded), an
+    overlay that is looser on some axis must never silently replace a
+    stricter baseline or agreement value -- a reviewer should never get a
+    weaker check just because a regulatory overlay happened to also define
+    the same rule_key without repeating every constraint. This compares
+    strictness per axis (never an all-or-nothing reject) and returns a copy
+    of *winning* with every axis where *candidate* was stricter upgraded to
+    *candidate*'s value, plus the list of axis names that were tightened
+    (empty when *winning* was already at least as strict everywhere, which
+    is expected to be the common case).
+
+    Axes compared: red-line count (more red lines catches more deviations),
+    ``negotiable`` (``False`` is stricter), ``required`` (``True`` is
+    stricter), ``default_zone`` (higher zone rank is stricter), and each
+    parameter shared by both rules' ``key`` (the stricter ``green_limit``/
+    ``yellow_limit`` per that parameter's own ``direction``).
+
+    A publish-time version of this same check -- rejecting a looser overlay
+    outright at authoring time instead of silently tightening it here --
+    belongs to the Playbook authoring/publish stream (not implemented in
+    this function; this only protects what ``resolve()`` hands to the
+    analysis pipeline for one deal's resolution, not the playbook content
+    itself).
+    """
+    updates: dict[str, Any] = {}
+    tightened: list[str] = []
+
+    winning_red_lines = winning.red_lines or []
+    candidate_red_lines = getattr(candidate, "red_lines", None) or []
+    if len(candidate_red_lines) > len(winning_red_lines):
+        updates["red_lines"] = list(candidate_red_lines)
+        tightened.append("red_lines")
+
+    if getattr(candidate, "negotiable", None) is False and winning.negotiable is not False:
+        updates["negotiable"] = False
+        tightened.append("negotiable")
+
+    if getattr(candidate, "required", None) and not winning.required:
+        updates["required"] = True
+        tightened.append("required")
+
+    candidate_zone = getattr(candidate, "default_zone", None)
+    if _zone_strictness(candidate_zone) > _zone_strictness(winning.default_zone):
+        updates["default_zone"] = candidate_zone
+        tightened.append("default_zone")
+
+    candidate_params_by_key = {
+        p.key: p for p in (getattr(candidate, "parameters", None) or []) if getattr(p, "key", None)
+    }
+    if candidate_params_by_key and winning.parameters:
+        new_parameters = list(winning.parameters)
+        params_changed = False
+        for i, param in enumerate(new_parameters):
+            other = candidate_params_by_key.get(param.key)
+            if other is None:
+                continue
+            param_updates: dict[str, Any] = {}
+            for limit_field in ("green_limit", "yellow_limit"):
+                stricter = _stricter_numeric_limit(
+                    param.direction, getattr(param, limit_field), getattr(other, limit_field)
+                )
+                if stricter is not None:
+                    param_updates[limit_field] = stricter
+            if param_updates:
+                new_parameters[i] = param.model_copy(update=param_updates)
+                params_changed = True
+        if params_changed:
+            updates["parameters"] = new_parameters
+            tightened.append("parameters")
+
+    if not updates:
+        return winning, []
+    return winning.model_copy(update=updates), tightened
 
 
 def _party_role_matches(playbook_party_role: str, party_role: str) -> bool:
@@ -164,6 +315,7 @@ async def resolve(
     claimed_keys: set[str] = set()
     pinned_version_ids: list[uuid.UUID] = []
     applied_playbook_keys: list[str] = []
+    context_notices: list[ContextNotice] = []
 
     for pb in applicable:
         version_id = pb.current_version_id
@@ -183,14 +335,40 @@ async def resolve(
             if rule_key in claimed_keys:
                 # Step 5: a higher-precedence (or tie-break-earlier) playbook
                 # already owns this rule_key — regardless of whether its rule
-                # was then dropped by applies_when below.
+                # was then dropped by applies_when below. Task 2.6 / N14: the
+                # winning rule may still be *looser* than this lower-
+                # precedence candidate on some axis (e.g. an overlay that
+                # repeats a baseline rule_key without repeating its red
+                # lines) — never let that silently weaken the check.
+                winner = merged.get(rule_key)
+                if winner is not None:
+                    tightened_rule, tightened_axes = merge_rule_strictness(winner, rule)
+                    if tightened_axes:
+                        merged[rule_key] = tightened_rule
+                        logger.warning(
+                            "playbook.routing.overlay_looser_than_candidate rule_key=%s "
+                            "winning_playbook=%s candidate_playbook=%s axes=%s",
+                            rule_key,
+                            winner.source_playbook_name,
+                            pb.name,
+                            tightened_axes,
+                        )
                 continue
             claimed_keys.add(rule_key)
-            if not matches(rule.applies_when, context):
-                # Step 6: the winning rule does not apply to this deal. The
-                # key stays claimed, so no lower-precedence playbook's rule
-                # with the same key can backfill it.
+            rule_matches, missing_keys = _match_with_missing_keys(rule.applies_when, context)
+            if not rule_matches:
+                # Step 6: the winning rule does not apply to this deal (a
+                # context key it names is present and genuinely does not
+                # satisfy the condition). The key stays claimed, so no
+                # lower-precedence playbook's rule with the same key can
+                # backfill it.
                 continue
+            if missing_keys:
+                # Task 2.1 / C9: a key the rule names is simply unknown for
+                # this deal, not a mismatch — keep the rule (fail-closed:
+                # never silently lose coverage) and record it instead of
+                # dropping the rule with no trace.
+                context_notices.append(ContextNotice(rule_key=rule_key, missing_keys=missing_keys))
             # Attach provenance as plain attributes before validating —
             # these are exactly the extra fields ResolvedRule needs beyond
             # what PlaybookRule's own columns and get_rules_with_children's
@@ -211,14 +389,16 @@ async def resolve(
         rules=resolved_rules,
         pinned_version_ids=pinned_version_ids,
         applied_playbook_keys=applied_playbook_keys,
+        context_notices=context_notices,
     )
 
 
 # ---------------------------------------------------------------------------
-# Back-compat helper for clause-type-keyed callers (tasks 4.3-4.6 not landed
-# yet): converts the new per-rule_key list into the old per-clause_type dict
-# shape so existing callers keep working until they are rewritten to use
-# rule_key/issue-level matching directly.
+# Back-compat helper for clause-type-keyed callers that still haven't been
+# rewritten to use rule_key/issue-level matching directly (contract_analysis
+# Layer 1 already has; the redline-generation call sites use rule_for_flag
+# below, falling back to this only for flags with no rule_key at all):
+# converts the new per-rule_key list into the old per-clause_type dict shape.
 # ---------------------------------------------------------------------------
 
 

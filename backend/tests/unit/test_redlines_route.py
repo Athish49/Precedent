@@ -278,6 +278,8 @@ def _generate_with_rule(rule: object | None) -> MagicMock:
     with (
         patch(f"{mod}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{mod}.analysis_repo.get_flags_for_contract", new=AsyncMock(return_value=[flag])),
+        patch(f"{mod}.analysis_repo.get_current_run", new=AsyncMock(return_value=None)),
+        patch(f"{mod}.redline_repo.delete_redline_for_flag_in_run", new=AsyncMock()),
         patch(f"{mod}.routing.resolve", new=AsyncMock(return_value=MagicMock())),
         patch(f"{mod}.routing.rules_by_clause_type", return_value=rules),
         patch(f"{mod}.stance.queue_clauses", return_value=[flag]),
@@ -293,6 +295,69 @@ def _generate_with_rule(rule: object | None) -> MagicMock:
         response = client.post(f"/api/redlines/{_CONTRACT_ID}", json={"stance_mode": "balanced"})
     assert response.status_code == 200
     return generate
+
+
+def test_generate_redlines_twice_clears_prior_redline_for_same_flag_in_run() -> None:
+    """Task 4.7: calling the endpoint twice for the same flag within the
+    same analysis_run deletes the prior redline before inserting the new
+    one, keyed on (analysis_run_id, flag_id) — not a growing pile."""
+    from types import SimpleNamespace
+
+    from app.schemas.analysis import FlagDTO
+
+    mod = "app.api.routes.redlines"
+    run_id = uuid.uuid4()
+    contract = MagicMock()
+    contract.counterparty_id = None
+    contract.contract_type = "nda"
+    contract.party_role = "vendor"
+    contract.paper_origin = "own"
+    contract.context = None
+    flag = FlagDTO(
+        id=_FLAG_ID,
+        contract_id=_CONTRACT_ID,
+        clause_id=_CLAUSE_ID,
+        flag_type="deviation",
+        severity="high",
+        source="deterministic",
+        char_start=0,
+        char_end=10,
+        detail={},
+        matched_rule_id=None,
+        created_at=_NOW,
+    )
+    clause = SimpleNamespace(id=_CLAUSE_ID, clause_type="indemnification", text="Clause text.")
+    current_run = SimpleNamespace(id=run_id)
+    delete_mock = AsyncMock()
+    persist_mock = AsyncMock(return_value=(_make_redline(), MagicMock()))
+
+    with (
+        patch(f"{mod}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
+        patch(f"{mod}.analysis_repo.get_flags_for_contract", new=AsyncMock(return_value=[flag])),
+        patch(f"{mod}.analysis_repo.get_current_run", new=AsyncMock(return_value=current_run)),
+        patch(f"{mod}.redline_repo.delete_redline_for_flag_in_run", new=delete_mock),
+        patch(f"{mod}.routing.resolve", new=AsyncMock(return_value=MagicMock())),
+        patch(f"{mod}.routing.rules_by_clause_type", return_value={}),
+        patch(f"{mod}.stance.queue_clauses", return_value=[flag]),
+        patch(f"{mod}.clause_repo.get_clause", new=AsyncMock(return_value=clause)),
+        patch(f"{mod}.nms_repo.get_counterparty_pattern", new=AsyncMock(return_value=None)),
+        patch(f"{mod}.llm_call.generate_redline", return_value=MagicMock(replacement_text="x")),
+        patch(f"{mod}.render.render", return_value=MagicMock()),
+        patch(f"{mod}.persist.persist_redline", new=persist_mock),
+    ):
+        for _ in range(2):
+            response = client.post(
+                f"/api/redlines/{_CONTRACT_ID}", json={"stance_mode": "balanced"}
+            )
+            assert response.status_code == 200
+
+    assert delete_mock.call_count == 2
+    for call in delete_mock.call_args_list:
+        assert call.args[1] == run_id
+        assert call.args[2] == flag.id
+    # Every persist call carries the current run's id, not NULL.
+    for call in persist_mock.call_args_list:
+        assert call.kwargs["analysis_run_id"] == run_id
 
 
 def test_generate_redlines_preferred_language_from_rung_zero_position() -> None:
@@ -359,6 +424,8 @@ def _generate_with_family(flag_rule_key: str | None) -> tuple[MagicMock, AsyncMo
     with (
         patch(f"{mod}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{mod}.analysis_repo.get_flags_for_contract", new=AsyncMock(return_value=[flag])),
+        patch(f"{mod}.analysis_repo.get_current_run", new=AsyncMock(return_value=None)),
+        patch(f"{mod}.redline_repo.delete_redline_for_flag_in_run", new=AsyncMock()),
         patch(f"{mod}.routing.resolve", new=AsyncMock(return_value=resolved)),
         patch(f"{mod}.stance.queue_clauses", return_value=[flag]),
         patch(f"{mod}.clause_repo.get_clause", new=AsyncMock(return_value=clause)),

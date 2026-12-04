@@ -1,0 +1,21 @@
+{
+  "case_id": "indemnity_no_cap_carveout",
+  "prompt_version": "v1",
+  "source": "hand-authored for task 6.2 (not a real captured model output)",
+  "extraction": {
+    "rule_key": "indemnification.ip_carveout",
+    "position": {
+      "match_kind": "none",
+      "position_label": null,
+      "quote": null
+    },
+    "parameters": [],
+    "red_lines": [
+      {
+        "red_line_key": "no_cap_carveout",
+        "triggered": true,
+        "quote": "Vendor's indemnification obligations shall not be subject to any cap on liability"
+      }
+    ]
+  }
+}

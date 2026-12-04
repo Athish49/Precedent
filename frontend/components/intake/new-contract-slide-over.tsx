@@ -244,7 +244,7 @@ export function NewContractSlideOver({ open, onClose }: NewContractSlideOverProp
         { file: state.file, paper_origin: state.paperOrigin },
         {
           onSuccess: (data) => {
-            setState((s) => ({ ...s, step: 'polling', runId: data.id }));
+            setState((s) => ({ ...s, step: 'polling', runId: String(data.run.id) }));
           },
           onError: (err) => {
             setState((s) => ({

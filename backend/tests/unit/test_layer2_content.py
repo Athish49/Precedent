@@ -6,6 +6,9 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+from app.core.llm.errors import LLMError
 from app.core.llm.schemas.analysis import (
     ClauseAnalysisItem,
     ClauseFlagOut,
@@ -15,13 +18,44 @@ from app.core.llm.schemas.analysis import (
     RuleExtractionOut,
     SemanticRedLineOut,
 )
+from app.services.contract_analysis import field_binding
 from app.services.contract_analysis.layer2_content import (
+    _build_user_message,
+    _clause_block,
+    _distinct_rules,
     _find_inconsistency_candidates,
+    _normalize_severity,
     _rule_block,
+    _split_into_batches,
+    _zone_from_severity,
     run_layer2,
 )
 from app.services.contract_analysis.models import ClauseRuleMatch
 from tests.fake_llm import FakeLLMGateway
+
+
+def _field(
+    field_key: str,
+    value: object,
+    *,
+    source: str = "extract",
+    confidence: str | None = "high",
+    clause_id: uuid.UUID | None = None,
+    char_start: int | None = None,
+    char_end: int | None = None,
+    quote: str | None = None,
+) -> SimpleNamespace:
+    """A ``ContractField``-shaped stub (task 5.2)."""
+    return SimpleNamespace(
+        field_key=field_key,
+        value=value,
+        source=source,
+        confidence=confidence,
+        clause_id=clause_id,
+        char_start=char_start,
+        char_end=char_end,
+        quote=quote,
+    )
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -68,12 +102,14 @@ def _parameter(
     allowed_values: list | None = None,
     preferred_value: object = 12,
     context_overrides: list | None = None,
+    field_key: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         key=key, label=label, unit=unit, extraction_hint=extraction_hint,
         value_type=value_type, direction=direction, green_limit=green_limit,
         yellow_limit=yellow_limit, allowed_values=allowed_values,
         preferred_value=preferred_value, context_overrides=context_overrides,
+        field_key=field_key,
     )
 
 
@@ -98,6 +134,8 @@ def _rule(
     parameters: list | None = None,
     red_lines: list | None = None,
     default_zone: str = "red",
+    required: bool = False,
+    negotiable: bool | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
@@ -110,6 +148,9 @@ def _rule(
         parameters=parameters if parameters is not None else [],
         red_lines=red_lines if red_lines is not None else [],
         default_zone=default_zone,
+        required=required,
+        negotiable=negotiable,
+        needs_human_judgment=None,
     )
 
 
@@ -152,9 +193,11 @@ def _extraction(
     position_quote: str | None = None,
     parameters: list[ExtractedParameterOut] | None = None,
     red_lines: list[SemanticRedLineOut] | None = None,
+    addressed: bool = True,
 ) -> RuleExtractionOut:
     return RuleExtractionOut(
         rule_key=rule_key,
+        addressed=addressed,
         position=ExtractedPositionOut(
             match_kind=match_kind,  # type: ignore[arg-type]
             position_label=position_label,
@@ -172,14 +215,61 @@ def _extraction(
 
 def test_empty_matches_returns_no_flags() -> None:
     contract_id = uuid.uuid4()
-    flags = run_layer2(contract_id, "own", [])
+    flags, _assessments = run_layer2(contract_id, "own", [])
     assert flags == []
 
 
 def test_empty_matches_counterparty_returns_no_flags() -> None:
     contract_id = uuid.uuid4()
-    flags = run_layer2(contract_id, "counterparty", [])
+    flags, _assessments = run_layer2(contract_id, "counterparty", [])
     assert flags == []
+
+
+# ---------------------------------------------------------------------------
+# Task 1.6: preamble/signature_block exclusion
+# ---------------------------------------------------------------------------
+
+
+def test_preamble_and_signature_block_excluded_from_llm_units() -> None:
+    contract_id = uuid.uuid4()
+    governed = _clause("limitation_of_liability", "Standard liability clause.")
+    preamble = _clause("preamble", "This Agreement is made between Party A and Party B.")
+    signature = _clause("signature_block", "IN WITNESS WHEREOF, the parties sign below.")
+    matches = [
+        _match(governed, [_rule("limitation_of_liability")]),
+        _match(preamble),
+        _match(signature),
+    ]
+
+    fake_item = _item(
+        governed.id,
+        _flag("high_risk", "high", "Unlimited liability."),
+        rule_extractions=[_extraction("limitation_of_liability.issue")],
+    )
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", matches)
+
+    # Only the governed clause produced a flag; the prompt sent to the fake
+    # gateway never included the preamble/signature_block clauses either.
+    assert len(flags) == 1
+    assert flags[0].clause_id == governed.id
+    sent_prompt = fake.calls[0]["messages"][1]["content"]
+    assert "Party A and Party B" not in sent_prompt
+    assert "IN WITNESS WHEREOF" not in sent_prompt
+
+
+def test_only_preamble_and_signature_block_returns_no_flags_without_calling_model() -> None:
+    contract_id = uuid.uuid4()
+    matches = [_match(_clause("preamble")), _match(_clause("signature_block"))]
+    fake = FakeLLMGateway(structured_responses={})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", matches)
+
+    assert flags == []
+    assert fake.calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -196,16 +286,61 @@ def test_own_paper_high_risk_and_vague_flags() -> None:
         clause.id,
         _flag("high_risk", "high", "Unlimited liability."),
         _flag("vague", "low", "All losses is undefined."),
+        rule_extractions=[_extraction("limitation_of_liability.issue")],
     )
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert len(flags) == 2
     types = {f.flag_type for f in flags}
     assert types == {"high_risk", "vague"}
-    assert all(f.source == "llm" and f.zone is None for f in flags)
+    assert all(f.source == "llm" for f in flags)
+    # Task 1.6: free-standing flags get a zone from severity, not None, so
+    # the gate's max_zone_for_flags actually sees them.
+    by_type = {f.flag_type: f for f in flags}
+    assert by_type["high_risk"].zone == "red"
+    assert by_type["vague"].zone == "green"
+
+
+def test_medium_severity_free_standing_flag_gets_yellow_zone() -> None:
+    contract_id = uuid.uuid4()
+    clause = _clause("limitation_of_liability", "Some loosely worded clause.")
+    m = _match(clause, [_rule("limitation_of_liability")])
+
+    fake_item = _item(
+        clause.id,
+        _flag("vague", "medium", "Loosely worded."),
+        rule_extractions=[_extraction("limitation_of_liability.issue")],
+    )
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", [m])
+
+    assert len(flags) == 1
+    assert flags[0].zone == "yellow"
+    assert flags[0].severity == "medium"
+
+
+def test_normalize_severity_passes_through_known_values() -> None:
+    assert _normalize_severity("low") == "low"
+    assert _normalize_severity("medium") == "medium"
+    assert _normalize_severity("high") == "high"
+
+
+def test_normalize_severity_unknown_fails_safe_to_high() -> None:
+    assert _normalize_severity("critical") == "high"
+    assert _normalize_severity("") == "high"
+    assert _normalize_severity("LOW") == "high"  # case-sensitive by design
+
+
+def test_zone_from_severity_mapping() -> None:
+    assert _zone_from_severity("high") == "red"
+    assert _zone_from_severity("medium") == "yellow"
+    assert _zone_from_severity("low") == "green"
+    assert _zone_from_severity("unknown") == "red"  # unknown -> high -> red
 
 
 def test_own_paper_no_flags_returns_empty() -> None:
@@ -213,11 +348,14 @@ def test_own_paper_no_flags_returns_empty() -> None:
     clause = _clause("governing_law", "This agreement is governed by Delaware law.")
     m = _match(clause, [_rule("governing_law")])
 
-    fake_item = _item(clause.id)  # no flags, no extractions
+    # No flags, but a compliant rule_extraction — task 1.7's completeness
+    # check would otherwise re-ask for (and then flag as not_assessed) a
+    # rule the model never mentions at all.
+    fake_item = _item(clause.id, rule_extractions=[_extraction("governing_law.issue")])
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert flags == []
 
@@ -229,7 +367,10 @@ def test_own_paper_calls_gateway_once() -> None:
         _match(_clause("termination"), [_rule("termination")]),
         _match(_clause("governing_law"), [_rule("governing_law")]),
     ]
-    fake_items = [_item(m.clause.id) for m in clauses]
+    fake_items = [
+        _item(m.clause.id, rule_extractions=[_extraction(f"{m.clause.clause_type}.issue")])
+        for m in clauses
+    ]
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(*fake_items)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
@@ -249,7 +390,7 @@ def test_own_paper_inconsistent_flag_included() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert any(f.flag_type == "inconsistent" for f in flags)
 
@@ -264,7 +405,7 @@ def test_counterparty_ungoverned_clause_can_have_flags() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "counterparty", [m])
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
 
     assert len(flags) == 1
     assert flags[0].flag_type == "high_risk"
@@ -360,12 +501,16 @@ def test_unrecognized_rule_key_in_extraction_is_ignored() -> None:
     clause = _clause("indemnification")
     m = _match(clause, [_rule("indemnification", "indemnification.customer_indemnity")])
 
+    # Plus a compliant extraction for the real rule, so task 1.7's
+    # completeness check sees it covered and doesn't also add a
+    # not_assessed flag on top of the thing actually under test here.
     extraction = _extraction("indemnification.made_up_issue")
-    fake_item = _item(clause.id, rule_extractions=[extraction])
+    real_extraction = _extraction("indemnification.customer_indemnity")
+    fake_item = _item(clause.id, rule_extractions=[extraction, real_extraction])
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert flags == []
 
@@ -407,7 +552,7 @@ def test_fallback_match_produces_yellow_flag_through_evaluator() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert len(flags) == 1
     f = flags[0]
@@ -453,7 +598,7 @@ def test_parameter_breach_produces_red_flag_through_evaluator() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "counterparty", [m])
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
 
     assert len(flags) == 1
     f = flags[0]
@@ -466,6 +611,153 @@ def test_parameter_breach_produces_red_flag_through_evaluator() -> None:
     expected_start = text.index("36 months of Fees")
     assert f.char_start == expected_start
     assert f.char_end == expected_start + len("36 months of Fees")
+
+
+def test_field_bound_parameter_overrides_model_extraction() -> None:
+    """Task 5.2: a high-confidence field bound to the parameter decides the
+    zone — the model's own extraction for the same key is disregarded, and
+    the flag's parameter_values reflects the field's value, not the
+    model's. No mismatch here (model agrees), so no needs_review."""
+    contract_id = uuid.uuid4()
+    parameter = _parameter(
+        "cap_multiple_months", green_limit=12, yellow_limit=24, field_key="liability_cap_months"
+    )
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    text = "Halcyon's aggregate liability is capped at 36 months of Fees."
+    clause = _clause("limitation_of_liability", text)
+    m = _match(clause, [rule])
+
+    field = _field("liability_cap_months", 36, clause_id=clause.id)
+    bindings = field_binding.build_bindings([m], {"liability_cap_months": field})
+    assert bindings[(clause.id, rule.rule_key)]["cap_multiple_months"].value == 36
+
+    extraction = _extraction(
+        "limitation_of_liability.cap_amount",
+        match_kind="none",
+        position_label=None,
+        parameters=[
+            ExtractedParameterOut(
+                parameter_key="cap_multiple_months",
+                value="36 months",
+                quote="36 months of Fees",
+            )
+        ],
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(
+            contract_id, "counterparty", [m], field_bindings=bindings
+        )
+
+    assert len(flags) == 1
+    f = flags[0]
+    assert f.zone == "red"
+    assert f.parameter_values == {"cap_multiple_months": 36}
+    assert f.detail["field_bound_parameters"] == ["cap_multiple_months"]
+    assert "field_mismatches" not in f.detail
+    assert "needs_review" not in f.detail
+
+
+def test_field_bound_parameter_flags_mismatch_with_model() -> None:
+    """Task 5.2: when the field and the model disagree, the field's value
+    still wins (it's the higher-trust source), but the disagreement is
+    recorded so a human can review it."""
+    contract_id = uuid.uuid4()
+    parameter = _parameter(
+        "cap_multiple_months", green_limit=12, yellow_limit=24, field_key="liability_cap_months"
+    )
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    text = "Halcyon's aggregate liability is capped at 36 months of Fees."
+    clause = _clause("limitation_of_liability", text)
+    m = _match(clause, [rule])
+
+    field = _field("liability_cap_months", 18, clause_id=clause.id)  # field says 18
+    bindings = field_binding.build_bindings([m], {"liability_cap_months": field})
+
+    extraction = _extraction(
+        "limitation_of_liability.cap_amount",
+        match_kind="none",
+        position_label=None,
+        parameters=[
+            ExtractedParameterOut(
+                parameter_key="cap_multiple_months",
+                value="36 months",  # model says 36 -- disagrees
+                quote="36 months of Fees",
+            )
+        ],
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(
+            contract_id, "counterparty", [m], field_bindings=bindings
+        )
+
+    assert len(flags) == 1
+    f = flags[0]
+    # Field's value (18) wins, not the model's (36) -- still beyond
+    # yellow_limit=24 on this rule so still red, but on the field's number.
+    assert f.parameter_values == {"cap_multiple_months": 18}
+    assert f.detail["field_mismatches"] == ["cap_multiple_months"]
+    assert f.detail["needs_review"] is True
+
+
+def test_field_binding_requires_high_confidence_or_user_source() -> None:
+    """Task 5.2: a low-confidence, non-user field is never trusted to
+    decide a parameter on its own -- no binding is built for it."""
+    parameter = _parameter(field_key="liability_cap_months")
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    clause = _clause("limitation_of_liability", "Some text.")
+    m = _match(clause, [rule])
+
+    low_confidence_field = _field(
+        "liability_cap_months", 36, confidence="low", clause_id=clause.id
+    )
+    assert field_binding.build_bindings([m], {"liability_cap_months": low_confidence_field}) == {}
+
+    missing = field_binding.build_bindings([m], {})
+    assert missing == {}
+
+
+def test_field_binding_user_source_trusted_regardless_of_confidence() -> None:
+    """Task 5.2: a user correction always wins, even with confidence=None."""
+    parameter = _parameter(field_key="liability_cap_months")
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    clause = _clause("limitation_of_liability", "Some text.")
+    m = _match(clause, [rule])
+
+    user_field = _field(
+        "liability_cap_months", 18, source="user", confidence=None, clause_id=clause.id
+    )
+    bindings = field_binding.build_bindings([m], {"liability_cap_months": user_field})
+    assert bindings[(clause.id, rule.rule_key)]["cap_multiple_months"].value == 18
+
+
+def test_field_binding_evidence_outside_clause_is_not_usable() -> None:
+    """Task 5.2: a field's evidence must genuinely fall inside the rule's
+    own clause -- a high-confidence field extracted from a different
+    clause must not decide this rule's parameter."""
+    parameter = _parameter(field_key="liability_cap_months")
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    clause = _clause("limitation_of_liability", "Some text.")
+    m = _match(clause, [rule])
+
+    other_clause_id = uuid.uuid4()
+    field = _field("liability_cap_months", 36, clause_id=other_clause_id)
+    assert field_binding.build_bindings([m], {"liability_cap_months": field}) == {}
 
 
 def test_semantic_red_line_triggered_produces_prohibited_flag_through_evaluator() -> None:
@@ -498,7 +790,7 @@ def test_semantic_red_line_triggered_produces_prohibited_flag_through_evaluator(
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "counterparty", [m])
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
 
     assert len(flags) == 1
     f = flags[0]
@@ -528,7 +820,84 @@ def test_preferred_match_through_evaluator_produces_no_flag() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
+
+    assert flags == []
+
+
+def test_addressed_false_and_required_emits_missing_flag() -> None:
+    """Task 2.4: a required rule the clause is simply silent on (addressed
+    =false) is a `missing` finding, decided by the rule's own default_zone
+    through the evaluator -- not a model-assigned zone, and not the
+    "addressed but matches nothing" default_zone-deviation path."""
+    contract_id = uuid.uuid4()
+    rule = _rule(
+        "data_transfers", "data_transfers.scc_required", required=True, default_zone="red"
+    )
+    clause = _clause("data_transfers", "Each party shall maintain its own records.")
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "data_transfers.scc_required", match_kind="none", position_label=None, addressed=False
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", [m])
+
+    assert len(flags) == 1
+    f = flags[0]
+    assert f.flag_type == "missing"
+    assert f.zone == "red"
+    assert f.rule_key == "data_transfers.scc_required"
+    assert f.matched_rule_id == rule.id
+    assert f.char_start is None and f.char_end is None
+
+
+def test_addressed_false_and_optional_emits_no_flag() -> None:
+    """Task 2.4: addressed=false on a non-required rule is simply nothing
+    to report -- the clause doesn't owe this optional rule an answer."""
+    contract_id = uuid.uuid4()
+    rule = _rule("data_transfers", "data_transfers.audit_rights", required=False)
+    clause = _clause("data_transfers", "Each party shall maintain its own records.")
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "data_transfers.audit_rights", match_kind="none", position_label=None, addressed=False
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", [m])
+
+    assert flags == []
+
+
+def test_old_style_extraction_without_addressed_field_defaults_true() -> None:
+    """Backward compatibility: a recorded/replay fixture built before this
+    field existed has no `addressed` key at all -- pydantic's default of
+    `True` must apply, so it goes through the normal match-kind path rather
+    than being misread as "not addressed"."""
+    contract_id = uuid.uuid4()
+    preferred = _position("preferred", "Preferred")
+    rule = _rule("governing_law", "governing_law.choice_of_law", positions=[preferred])
+    clause = _clause("governing_law", "This Agreement is governed by Delaware law.")
+    m = _match(clause, [rule])
+
+    old_style = RuleExtractionOut.model_validate(
+        {
+            "rule_key": "governing_law.choice_of_law",
+            "position": {"match_kind": "preferred", "position_label": "Preferred"},
+        }
+    )
+    assert old_style.addressed is True
+    fake_item = _item(clause.id, rule_extractions=[old_style])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert flags == []
 
@@ -554,7 +923,7 @@ def test_no_match_falls_back_to_rule_default_zone() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert len(flags) == 1
     f = flags[0]
@@ -577,11 +946,15 @@ def test_offending_quote_resolved_to_contract_level_offsets() -> None:
     m = _match(clause, [_rule("limitation_of_liability")])
 
     quote = "unlimited liability"
-    fake_item = _item(clause.id, _flag("high_risk", "high", "Too broad.", quote=quote))
+    fake_item = _item(
+        clause.id,
+        _flag("high_risk", "high", "Too broad.", quote=quote),
+        rule_extractions=[_extraction("limitation_of_liability.issue")],
+    )
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert len(flags) == 1
     f = flags[0]
@@ -600,7 +973,7 @@ def test_missing_quote_produces_none_offsets() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert flags[0].char_start is None
     assert flags[0].char_end is None
@@ -616,7 +989,7 @@ def test_quote_not_found_in_clause_produces_none_offsets() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert flags[0].char_start is None
     assert flags[0].char_end is None
@@ -630,7 +1003,7 @@ def test_quote_not_found_in_clause_produces_none_offsets() -> None:
 def test_small_contract_uses_single_call_structured() -> None:
     contract_id = uuid.uuid4()
     m = _match(_clause("indemnification"), [_rule("indemnification")])
-    fake_item = _item(m.clause.id)
+    fake_item = _item(m.clause.id, rule_extractions=[_extraction("indemnification.issue")])
     fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
@@ -642,8 +1015,9 @@ def test_small_contract_uses_single_call_structured() -> None:
 
 def test_oversized_contract_splits_into_batches() -> None:
     """When the prompt would exceed the configured size limit, clauses are
-    split across multiple batched calls (gateway.call_batch) instead of one
-    call_structured call."""
+    split across multiple ``call_structured`` calls (task 1.7: one bounded
+    thread-pool ``call_structured`` call per split, replacing the old 24h-SLA
+    ``call_batch`` path) instead of a single call."""
     contract_id = uuid.uuid4()
     matches = [
         _match(_clause("indemnification", "Indemnification text. " * 50)),
@@ -651,28 +1025,26 @@ def test_oversized_contract_splits_into_batches() -> None:
         _match(_clause("payment", "Payment text. " * 50)),
     ]
 
-    captured_items: list[list[dict]] = []
+    class SplitFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            user_content = next(m["content"] for m in messages if m["role"] == "user")
+            for m in matches:
+                if str(m.clause.id) in user_content:
+                    return _fake_result(_item(m.clause.id))
+            raise AssertionError("split content matched no known clause")
 
-    class BatchingFake(FakeLLMGateway):
-        def call_batch(self, task, items, response_model, cache_prefix=None):
-            captured_items.append(items)
-            return {
-                item["id"]: _fake_result(_item(matches[idx].clause.id))
-                for idx, item in enumerate(items)
-            }
-
-    fake = BatchingFake()
+    fake = SplitFake()
 
     with (
         patch("app.services.contract_analysis.layer2_content.gateway", fake),
         patch("app.services.contract_analysis.layer2_content.get_settings") as mock_settings,
     ):
         mock_settings.return_value = SimpleNamespace(layer2_max_prompt_chars=200)
-        flags = run_layer2(contract_id, "own", matches)
+        flags, _assessments = run_layer2(contract_id, "own", matches)
 
-    assert captured_items
-    assert len(captured_items[0]) >= 2  # split into more than one batch item
-    # Every clause's (empty) result is still accounted for, merged across batches.
+    assert len(fake.calls) >= 2  # split into more than one call_structured call
+    # Every clause's (empty) result is still accounted for, merged across splits.
     assert flags == []
 
 
@@ -682,31 +1054,196 @@ def test_batched_results_merge_flags_from_every_batch() -> None:
         _match(_clause("indemnification", "Indemnification text. " * 50)),
         _match(_clause("payment", "Payment text with unlimited exposure. " * 50)),
     ]
+    flagged_clause_id = matches[1].clause.id
 
-    class BatchingFake(FakeLLMGateway):
-        def call_batch(self, task, items, response_model, cache_prefix=None):
-            results = {}
-            for idx, item in enumerate(items):
-                clause = matches[idx].clause
-                if idx == 1:
-                    flag = _flag("high_risk", "high", "Unlimited exposure.")
-                    results[item["id"]] = _fake_result(_item(clause.id, flag))
-                else:
-                    results[item["id"]] = _fake_result(_item(clause.id))
-            return results
+    class SplitFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            user_content = next(m["content"] for m in messages if m["role"] == "user")
+            for m in matches:
+                if str(m.clause.id) in user_content:
+                    if m.clause.id == flagged_clause_id:
+                        flag = _flag("high_risk", "high", "Unlimited exposure.")
+                        return _fake_result(_item(m.clause.id, flag))
+                    return _fake_result(_item(m.clause.id))
+            raise AssertionError("split content matched no known clause")
 
-    fake = BatchingFake()
+    fake = SplitFake()
 
     with (
         patch("app.services.contract_analysis.layer2_content.gateway", fake),
         patch("app.services.contract_analysis.layer2_content.get_settings") as mock_settings,
     ):
         mock_settings.return_value = SimpleNamespace(layer2_max_prompt_chars=200)
-        flags = run_layer2(contract_id, "own", matches)
+        flags, _assessments = run_layer2(contract_id, "own", matches)
 
     assert len(flags) == 1
     assert flags[0].flag_type == "high_risk"
     assert flags[0].clause_id == matches[1].clause.id
+
+
+# ---------------------------------------------------------------------------
+# Task 1.7 / P1-D: completeness (omitted clause/rule never reads as
+# compliant) and per-split failure handling (retry once, keep the rest).
+# ---------------------------------------------------------------------------
+
+
+def test_model_omits_clause_gets_reasked_then_not_assessed() -> None:
+    """A clause the model never returns an item for is re-asked once; if
+    still missing, it gets a yellow not_assessed flag instead of silently
+    reading as compliant."""
+    contract_id = uuid.uuid4()
+    present = _match(_clause("indemnification"), [_rule("indemnification")])
+    omitted = _match(_clause("termination"), [_rule("termination")])
+
+    class OmittingFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            # Both the initial call and the re-ask omit `omitted`'s clause.
+            return _fake_result(
+                _item(present.clause.id, rule_extractions=[_extraction("indemnification.issue")])
+            )
+
+    fake = OmittingFake()
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", [present, omitted])
+
+    structured_calls = [c for c in fake.calls if c["method"] == "call_structured"]
+    assert len(structured_calls) == 2  # initial call + exactly one re-ask
+
+    not_assessed = [f for f in flags if f.flag_type == "not_assessed"]
+    assert len(not_assessed) == 1
+    assert not_assessed[0].clause_id == omitted.clause.id
+    assert not_assessed[0].zone == "yellow"
+    assert not_assessed[0].detail["needs_review"] is True
+
+
+def test_model_omits_rule_gets_reasked_then_not_assessed() -> None:
+    """A clause the model DID return, but without covering one of its
+    offered rules via rule_extractions, is re-asked for just that gap; if
+    still missing, that rule gets its own not_assessed flag."""
+    contract_id = uuid.uuid4()
+    rule_a = _rule("indemnification", "indemnification.customer_indemnity")
+    rule_b = _rule("indemnification", "indemnification.vendor_indemnity")
+    clause = _clause("indemnification")
+    m = _match(clause, [rule_a, rule_b])
+
+    class PartialFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            # Never covers rule_b, on the initial call or the re-ask.
+            return _fake_result(
+                _item(
+                    clause.id,
+                    rule_extractions=[_extraction("indemnification.customer_indemnity")],
+                )
+            )
+
+    fake = PartialFake()
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", [m])
+
+    structured_calls = [c for c in fake.calls if c["method"] == "call_structured"]
+    assert len(structured_calls) == 2  # initial call + exactly one re-ask
+
+    not_assessed = [f for f in flags if f.flag_type == "not_assessed"]
+    assert len(not_assessed) == 1
+    assert not_assessed[0].rule_key == "indemnification.vendor_indemnity"
+    assert not_assessed[0].clause_id == clause.id
+
+
+def test_split_fails_once_then_succeeds_on_retry() -> None:
+    """A split that raises on its first attempt but succeeds on the single
+    retry is treated as a normal success — no not_assessed flag, no error
+    surfaced to the caller."""
+    contract_id = uuid.uuid4()
+    matches = [
+        _match(_clause("indemnification", "Indemnification text. " * 50)),
+        _match(_clause("termination", "Termination text. " * 50)),
+    ]
+    attempts: dict[uuid.UUID, int] = {}
+
+    class FlakyFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            user_content = next(m["content"] for m in messages if m["role"] == "user")
+            target = next(m for m in matches if str(m.clause.id) in user_content)
+            attempts[target.clause.id] = attempts.get(target.clause.id, 0) + 1
+            if target.clause.id == matches[0].clause.id and attempts[target.clause.id] == 1:
+                raise RuntimeError("simulated transient failure")
+            return _fake_result(_item(target.clause.id))
+
+    fake = FlakyFake()
+    with (
+        patch("app.services.contract_analysis.layer2_content.gateway", fake),
+        patch("app.services.contract_analysis.layer2_content.get_settings") as mock_settings,
+    ):
+        mock_settings.return_value = SimpleNamespace(layer2_max_prompt_chars=200)
+        flags, _assessments = run_layer2(contract_id, "own", matches)
+
+    assert attempts[matches[0].clause.id] == 2  # one failure + one successful retry
+    assert not any(f.flag_type == "not_assessed" for f in flags)
+
+
+def test_split_fails_permanently_others_kept_not_assessed_emitted() -> None:
+    """A split that fails both the first attempt and the retry gets a
+    not_assessed flag for every clause it covered; other splits' results
+    are kept, not discarded."""
+    contract_id = uuid.uuid4()
+    good = _match(
+        _clause("indemnification", "Indemnification text. " * 50), [_rule("indemnification")]
+    )
+    bad = _match(_clause("termination", "Termination text. " * 50), [_rule("termination")])
+
+    class PermanentlyFailingFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            user_content = next(m["content"] for m in messages if m["role"] == "user")
+            if str(bad.clause.id) in user_content:
+                raise RuntimeError("permanent failure")
+            return _fake_result(
+                _item(good.clause.id, rule_extractions=[_extraction("indemnification.issue")])
+            )
+
+    fake = PermanentlyFailingFake()
+    with (
+        patch("app.services.contract_analysis.layer2_content.gateway", fake),
+        patch("app.services.contract_analysis.layer2_content.get_settings") as mock_settings,
+    ):
+        mock_settings.return_value = SimpleNamespace(layer2_max_prompt_chars=200)
+        flags, _assessments = run_layer2(contract_id, "own", [good, bad])
+
+    not_assessed = [f for f in flags if f.flag_type == "not_assessed"]
+    assert len(not_assessed) == 1
+    assert not_assessed[0].clause_id == bad.clause.id
+    assert not_assessed[0].rule_key == "termination.issue"
+    assert not any(f.flag_type == "not_assessed" for f in flags if f.clause_id == good.clause.id)
+
+
+def test_all_splits_fail_raises() -> None:
+    """Only when every split fails (after its retry) does the caller see an
+    error — a single bad split must never take down the others, but a
+    contract where nothing could be assessed at all must not report a clean
+    empty result either."""
+    contract_id = uuid.uuid4()
+    matches = [
+        _match(_clause("indemnification", "Indemnification text. " * 50)),
+        _match(_clause("termination", "Termination text. " * 50)),
+    ]
+
+    class AlwaysFailingFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            raise RuntimeError("total failure")
+
+    fake = AlwaysFailingFake()
+    with (
+        patch("app.services.contract_analysis.layer2_content.gateway", fake),
+        patch("app.services.contract_analysis.layer2_content.get_settings") as mock_settings,
+    ):
+        mock_settings.return_value = SimpleNamespace(layer2_max_prompt_chars=200)
+        with pytest.raises(LLMError):
+            run_layer2(contract_id, "own", matches)
 
 
 # ---------------------------------------------------------------------------
@@ -903,7 +1440,9 @@ def test_global_red_line_triggered_produces_scoped_flag() -> None:
     fake = FakeLLMGateway(structured_responses={"clause_analysis": fake_result})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m], global_red_lines=[global_red_line])
+        flags, _assessments = run_layer2(
+            contract_id, "own", [m], global_red_lines=[global_red_line]
+        )
 
     global_flags = [f for f in flags if f.red_line_id == global_red_line.id]
     assert len(global_flags) == 1
@@ -934,14 +1473,18 @@ def test_global_red_line_not_triggered_produces_no_flag() -> None:
     m = _match(clause, [_rule("governing_law")])
     global_red_line = _global_red_line()
 
-    fake_result = _fake_result(_item(clause.id))
+    fake_result = _fake_result(
+        _item(clause.id, rule_extractions=[_extraction("governing_law.issue")])
+    )
     fake_result.global_red_lines = [
         SemanticRedLineOut(red_line_key=global_red_line.key, triggered=False, quote=None)
     ]
     fake = FakeLLMGateway(structured_responses={"clause_analysis": fake_result})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m], global_red_lines=[global_red_line])
+        flags, _assessments = run_layer2(
+            contract_id, "own", [m], global_red_lines=[global_red_line]
+        )
 
     assert flags == []
 
@@ -954,14 +1497,18 @@ def test_unrecognized_global_red_line_key_is_ignored() -> None:
     m = _match(clause, [_rule("governing_law")])
     global_red_line = _global_red_line()
 
-    fake_result = _fake_result(_item(clause.id))
+    fake_result = _fake_result(
+        _item(clause.id, rule_extractions=[_extraction("governing_law.issue")])
+    )
     fake_result.global_red_lines = [
         SemanticRedLineOut(red_line_key="made-up-key", triggered=True, quote="x")
     ]
     fake = FakeLLMGateway(structured_responses={"clause_analysis": fake_result})
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m], global_red_lines=[global_red_line])
+        flags, _assessments = run_layer2(
+            contract_id, "own", [m], global_red_lines=[global_red_line]
+        )
 
     assert flags == []
 
@@ -978,11 +1525,13 @@ def test_no_global_red_lines_means_no_extra_flags_or_prompt_section() -> None:
     class CapturingFake(FakeLLMGateway):
         def call_structured(self, task, messages, response_model, cache_prefix=None):
             captured_messages.append(messages)
-            return _fake_result(_item(clause.id))
+            return _fake_result(
+                _item(clause.id, rule_extractions=[_extraction("governing_law.issue")])
+            )
 
     fake = CapturingFake()
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "own", [m])
+        flags, _assessments = run_layer2(contract_id, "own", [m])
 
     assert flags == []
     user_msg = next(msg["content"] for msg in captured_messages[0] if msg.get("role") == "user")
@@ -1000,30 +1549,31 @@ def test_global_red_lines_merged_across_batches() -> None:
     ]
     global_red_line = _global_red_line()
 
-    class BatchingFake(FakeLLMGateway):
-        def call_batch(self, task, items, response_model, cache_prefix=None):
-            results = {}
-            for idx, item in enumerate(items):
-                clause = matches[idx].clause
-                triggered = idx == 0
-                batch_result = _fake_result(_item(clause.id))
-                batch_result.global_red_lines = [
-                    SemanticRedLineOut(
-                        red_line_key=global_red_line.key,
-                        triggered=triggered,
-                        quote="Ruritania" if triggered else None,
-                    )
-                ]
-                results[item["id"]] = batch_result
-            return results
+    class SplitFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            self.calls.append({"method": "call_structured", "task": task, "messages": messages})
+            user_content = next(m["content"] for m in messages if m["role"] == "user")
+            for idx, m in enumerate(matches):
+                if str(m.clause.id) in user_content:
+                    triggered = idx == 0
+                    batch_result = _fake_result(_item(m.clause.id))
+                    batch_result.global_red_lines = [
+                        SemanticRedLineOut(
+                            red_line_key=global_red_line.key,
+                            triggered=triggered,
+                            quote="Ruritania" if triggered else None,
+                        )
+                    ]
+                    return batch_result
+            raise AssertionError("split content matched no known clause")
 
-    fake = BatchingFake()
+    fake = SplitFake()
     with (
         patch("app.services.contract_analysis.layer2_content.gateway", fake),
         patch("app.services.contract_analysis.layer2_content.get_settings") as mock_settings,
     ):
         mock_settings.return_value = SimpleNamespace(layer2_max_prompt_chars=50)
-        flags = run_layer2(
+        flags, _assessments = run_layer2(
             contract_id, "own", matches, global_red_lines=[global_red_line]
         )
 
@@ -1074,7 +1624,9 @@ def test_layer1_red_line_hit_suppresses_layer2_flag_for_same_clause_and_rule() -
     hits = {(clause.id, rule_a.id): {phrase_rl.id}}
 
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "counterparty", [m], layer1_red_line_hits=hits)
+        flags, _assessments = run_layer2(
+            contract_id, "counterparty", [m], layer1_red_line_hits=hits
+        )
 
     # rule_a: Layer 1 already decided red -> no contradictory yellow
     # "fallback" flag from Layer 2. rule_b (same clause, no Layer 1 hit)
@@ -1088,7 +1640,7 @@ def test_without_layer1_hits_layer2_flags_every_rule() -> None:
     contract_id = uuid.uuid4()
     _clause_, _a, _b, _rl, m, fake = _join_setup()
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "counterparty", [m])
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
     assert sorted(f.rule_key for f in flags) == ["audit.audit_costs", "audit.customer_audit_rights"]
 
 
@@ -1097,7 +1649,9 @@ def test_layer1_hit_on_another_clause_does_not_suppress() -> None:
     _clause_, rule_a, _b, phrase_rl, m, fake = _join_setup()
     hits = {(uuid.uuid4(), rule_a.id): {phrase_rl.id}}
     with patch("app.services.contract_analysis.layer2_content.gateway", fake):
-        flags = run_layer2(contract_id, "counterparty", [m], layer1_red_line_hits=hits)
+        flags, _assessments = run_layer2(
+            contract_id, "counterparty", [m], layer1_red_line_hits=hits
+        )
     assert len(flags) == 2
 
 
@@ -1130,3 +1684,369 @@ def test_layer1_hit_feeds_evaluate_finding_as_matched_red_line() -> None:
     assert extracted.matched_red_lines[0] is phrase_rl
     assert result.zone == "red"
     assert result.red_line is phrase_rl
+
+
+# ---------------------------------------------------------------------------
+# Task 1.5 — unit-aware parameter parsing (parameter_values) and verified
+# quote location (match_text), wired into Layer 2.
+# ---------------------------------------------------------------------------
+
+
+def test_duration_days_parameter_converts_months_to_days() -> None:
+    """ "18 months" against a duration_days parameter (green/yellow limits in
+    days) must convert to 540 days, not read as 18 days (the old
+    unit-blind ``_parse_parameter_value`` would have done the latter)."""
+    contract_id = uuid.uuid4()
+    # lower_is_better in days: green<=30, yellow<=365 -> 540 is beyond yellow -> red.
+    parameter = _parameter(
+        "cap_multiple_months", value_type="duration_days", unit=None,
+        green_limit=30, yellow_limit=365,
+    )
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    text = "The cap survives for a period of 18 months after termination."
+    clause = _clause("limitation_of_liability", text)
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "limitation_of_liability.cap_amount",
+        match_kind="none",
+        position_label=None,
+        parameters=[
+            ExtractedParameterOut(
+                parameter_key="cap_multiple_months", value="18 months",
+                quote="a period of 18 months after termination",
+            )
+        ],
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
+
+    assert len(flags) == 1
+    assert flags[0].zone == "red"
+    assert flags[0].parameter_values == {"cap_multiple_months": 540.0}
+
+
+def test_currency_parameter_converts_million_suffix() -> None:
+    """ "$2M" must parse to 2_000_000, not 2 (the old parser's first-number
+    behaviour)."""
+    contract_id = uuid.uuid4()
+    parameter = _parameter(
+        "liability_cap_amount", value_type="currency_usd", unit=None,
+        direction="lower_is_better", green_limit=500_000, yellow_limit=1_000_000,
+    )
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    text = "Vendor's aggregate liability shall not exceed $2M in the aggregate."
+    clause = _clause("limitation_of_liability", text)
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "limitation_of_liability.cap_amount",
+        match_kind="none",
+        position_label=None,
+        parameters=[
+            ExtractedParameterOut(
+                parameter_key="liability_cap_amount", value="$2M",
+                quote="shall not exceed $2M in the aggregate",
+            )
+        ],
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
+
+    assert len(flags) == 1
+    assert flags[0].zone == "red"
+    assert flags[0].parameter_values == {"liability_cap_amount": 2_000_000.0}
+
+
+def test_net_30_payment_term_is_not_read_as_negative() -> None:
+    """ "Net-30" must parse to +30 days (the hyphen is punctuation, not a
+    sign), never -30 — which the old parser's bare-first-number read would
+    have produced, coming out *green* under lower_is_better and never
+    breaching these limits at all."""
+    contract_id = uuid.uuid4()
+    parameter = _parameter(
+        "payment_term_days", value_type="duration_days", unit="days",
+        direction="lower_is_better", green_limit=10, yellow_limit=20,
+    )
+    rule = _rule("payment_terms", "payment_terms.net_days", parameters=[parameter])
+    text = "Payment terms are Net-30 from the invoice date."
+    clause = _clause("payment_terms", text)
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "payment_terms.net_days",
+        match_kind="none",
+        position_label=None,
+        parameters=[
+            ExtractedParameterOut(
+                parameter_key="payment_term_days", value="Net-30",
+                quote="Net-30 from the invoice date",
+            )
+        ],
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
+
+    # 30 is beyond yellow_limit (20) -> red via the parameter breach. If the
+    # hyphen were misread as a sign, -30 would be <= green_limit (10) and
+    # this parameter would never breach at all.
+    assert len(flags) == 1
+    assert flags[0].zone == "red"
+    assert flags[0].parameter_values == {"payment_term_days": 30.0}
+
+
+def test_invented_number_not_in_quote_is_rejected_as_unverified() -> None:
+    """A numeric value that does not appear in the model's quote or the
+    clause text is treated as unverified -> None -> fail-safe red, and the
+    reason is recorded on the flag detail (task 1.5 step 2)."""
+    contract_id = uuid.uuid4()
+    parameter = _parameter(
+        "cap_multiple_months", value_type="number", green_limit=12, yellow_limit=24
+    )
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_amount", parameters=[parameter]
+    )
+    text = "The liability cap is set out in Exhibit B."
+    clause = _clause("limitation_of_liability", text)
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "limitation_of_liability.cap_amount",
+        match_kind="none",
+        position_label=None,
+        parameters=[
+            ExtractedParameterOut(
+                parameter_key="cap_multiple_months", value="36 months",
+                quote="set out in Exhibit B",
+            )
+        ],
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
+
+    assert len(flags) == 1
+    f = flags[0]
+    assert f.zone == "red"
+    assert f.parameter_values is None
+    assert f.detail["unverified_parameters"] == ["cap_multiple_months"]
+
+
+def test_curly_quote_in_model_quote_still_locates_offsets() -> None:
+    """A model-echoed quote using curly quotes (model sometimes "cleans up"
+    straight quotes) must still locate via match_text's matching view."""
+    contract_id = uuid.uuid4()
+    fallback = _position(kind="fallback", label="No warranty disclaimer", rung=1, zone="yellow")
+    rule = _rule("warranty", "warranty.disclaimer", positions=[fallback])
+    text = 'The Services are provided "as is" without warranty of any kind.'
+    clause = _clause("warranty", text)
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "warranty.disclaimer",
+        match_kind="fallback",
+        position_label="No warranty disclaimer",
+        position_quote="provided “as is” without warranty",
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "own", [m])
+
+    assert len(flags) == 1
+    f = flags[0]
+    assert f.char_start is not None
+    assert text[f.char_start : f.char_end] == 'provided "as is" without warranty'
+    assert f.detail["quote_verified"] is True
+
+
+def test_semantic_red_line_without_quote_still_triggers_but_needs_review() -> None:
+    """Task 1.5 step 3: a semantic red line marked triggered=True with no
+    locatable quote still produces a red finding (fail-safe), but is marked
+    needs_review=True rather than trusted silently."""
+    contract_id = uuid.uuid4()
+    red_line = _red_line("uncapped_data_breach")
+    rule = _rule(
+        "limitation_of_liability", "limitation_of_liability.cap_carve_outs", red_lines=[red_line]
+    )
+    clause = _clause("limitation_of_liability", "Vendor's liability is capped at $1M.")
+    m = _match(clause, [rule])
+
+    extraction = _extraction(
+        "limitation_of_liability.cap_carve_outs",
+        match_kind="none",
+        position_label=None,
+        red_lines=[
+            SemanticRedLineOut(
+                red_line_key="uncapped_data_breach", triggered=True, quote=None
+            )
+        ],
+    )
+    fake_item = _item(clause.id, rule_extractions=[extraction])
+    fake = FakeLLMGateway(structured_responses={"clause_analysis": _fake_result(fake_item)})
+
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, _assessments = run_layer2(contract_id, "counterparty", [m])
+
+    assert len(flags) == 1
+    f = flags[0]
+    assert f.zone == "red"
+    assert f.detail["needs_review"] is True
+
+
+# ---------------------------------------------------------------------------
+# Task 3.1 / N11: deterministic candidate-rule pre-filter wiring
+# ---------------------------------------------------------------------------
+
+
+def test_run_layer2_skips_unsignaled_rule_and_marks_it_not_offered() -> None:
+    """A rule with no relevance signal in the clause text is never offered
+    to the model (not in the prompt), produces no flag, and gets a
+    `RuleAssessment(matched_kind="not_offered")` rather than reading as
+    silently compliant. A second, signaled rule in the same family is still
+    offered and assessed normally."""
+    contract_id = uuid.uuid4()
+    clause = _clause("limitation_of_liability", "Vendor's total liability cap is $1,000,000.")
+    signaled = _rule(
+        "limitation_of_liability", rule_key="limitation_of_liability.cap_amount",
+        title="Liability cap", required=False,
+    )
+    unsignaled = _rule(
+        "limitation_of_liability", rule_key="limitation_of_liability.unrelated",
+        title="Data residency requirements",
+    )
+    unsignaled.detection_guidance = "Look for data residency or export control language."
+    m = _match(clause, [signaled, unsignaled])
+
+    captured_messages: list[list[dict]] = []
+
+    class CapturingFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            captured_messages.append(messages)
+            return _fake_result(
+                _item(clause.id, rule_extractions=[_extraction(signaled.rule_key)])
+            )
+
+    fake = CapturingFake()
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        flags, assessments = run_layer2(contract_id, "own", [m])
+
+    user_msg = next(msg["content"] for msg in captured_messages[0] if msg.get("role") == "user")
+    assert signaled.rule_key in user_msg
+    assert unsignaled.rule_key not in user_msg
+
+    not_offered = [a for a in assessments if a.matched_kind == "not_offered"]
+    assert len(not_offered) == 1
+    assert not_offered[0].rule_key == unsignaled.rule_key
+    assert not_offered[0].needs_review is False
+    assert not any(f.rule_key == unsignaled.rule_key for f in flags)
+
+
+def test_run_layer2_required_rule_offered_despite_no_signal() -> None:
+    """A required rule is always offered, even with zero relevance signal in
+    the clause text — never silently skipped."""
+    contract_id = uuid.uuid4()
+    clause = _clause("security", "Processor shall maintain reasonable safeguards.")
+    required_rule = _rule(
+        "security", rule_key="security.breach_notification", title="totally unrelated wording",
+        required=True,
+    )
+    required_rule.detection_guidance = "nothing in this clause will match"
+    m = _match(clause, [required_rule])
+
+    captured_messages: list[list[dict]] = []
+
+    class CapturingFake(FakeLLMGateway):
+        def call_structured(self, task, messages, response_model, cache_prefix=None):
+            captured_messages.append(messages)
+            return _fake_result(
+                _item(clause.id, rule_extractions=[_extraction(required_rule.rule_key)])
+            )
+
+    fake = CapturingFake()
+    with patch("app.services.contract_analysis.layer2_content.gateway", fake):
+        _flags, assessments = run_layer2(contract_id, "own", [m])
+
+    user_msg = next(msg["content"] for msg in captured_messages[0] if msg.get("role") == "user")
+    assert required_rule.rule_key in user_msg
+    assert not any(a.matched_kind == "not_offered" for a in assessments)
+
+
+# ---------------------------------------------------------------------------
+# Task 3.2: define each distinct rule once per batch
+# ---------------------------------------------------------------------------
+
+
+def test_distinct_rules_dedupes_by_rule_key_across_clauses() -> None:
+    shared = _rule("limitation_of_liability", rule_key="limitation_of_liability.cap_amount")
+    other = _rule("confidentiality", rule_key="confidentiality.term")
+    m1 = _match(_clause("limitation_of_liability"), [shared])
+    m2 = _match(_clause("limitation_of_liability"), [shared, other])
+
+    rules = _distinct_rules([m1, m2])
+
+    assert [r.rule_key for r in rules] == [shared.rule_key, other.rule_key]
+
+
+def test_clause_block_references_rule_keys_not_full_rule_text() -> None:
+    rule = _rule("limitation_of_liability", rule_key="limitation_of_liability.cap_amount")
+    m = _match(_clause("limitation_of_liability"), [rule])
+
+    block = _clause_block(m)
+
+    assert rule.rule_key in block
+    assert rule.detection_guidance not in block
+    assert "Positions:" not in block
+
+
+def test_build_user_message_renders_each_rule_once_for_shared_rule_across_clauses() -> None:
+    shared = _rule("limitation_of_liability", rule_key="limitation_of_liability.cap_amount")
+    m1 = _match(_clause("limitation_of_liability", "Clause one text."), [shared])
+    m2 = _match(_clause("limitation_of_liability", "Clause two text."), [shared])
+
+    msg = _build_user_message([m1, m2], None)
+
+    assert msg.count(shared.detection_guidance) == 1
+    assert msg.count(shared.rule_key) == 3  # once in the Rules section, once per clause reference
+
+
+def test_build_user_message_has_no_rules_section_when_all_clauses_ungoverned() -> None:
+    m = _match(_clause("other"), [])
+
+    msg = _build_user_message([m], None)
+
+    assert "Rules (each defined once" not in msg
+
+
+def test_split_into_batches_accounts_for_shared_rules_block_size() -> None:
+    rule = _rule("limitation_of_liability", rule_key="limitation_of_liability.cap_amount")
+    rule.detection_guidance = "x" * 200
+    matches = [
+        _match(_clause("limitation_of_liability", f"Clause {i} text."), [rule]) for i in range(5)
+    ]
+
+    # Budget large enough for one clause + the rules block, too small for all five
+    # clause blocks plus the rules block together.
+    one_clause_budget = len(_clause_block(matches[0])) + len(_rule_block(rule)) + 10
+    batches = _split_into_batches(matches, one_clause_budget)
+
+    assert len(batches) > 1
+    # The shared rule should not be re-counted as "new" within a batch that
+    # already carries it.
+    assert all(len(b) >= 1 for b in batches)

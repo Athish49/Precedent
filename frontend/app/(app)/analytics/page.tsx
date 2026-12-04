@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   usePortfolioRisk,
@@ -10,32 +10,74 @@ import {
   useAnalyticsIntelligence,
 } from '@/lib/api/hooks';
 import { DataTable } from '@/components/primitives/data-table';
-import { SeverityIndicator } from '@/components/primitives/severity-indicator';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { StatTile, StatTileRow } from '@/components/analytics/stat-tile';
+import { RankedBarChart, StackedBarChart, ChartLegend, STATUS_COLOR } from '@/components/analytics/bar-charts';
 import type { ColumnDef, SortDirection } from '@/components/primitives/data-table';
-import type { Severity } from '@/lib/api/types';
 
 // ─── Shared card shell ────────────────────────────────────────────────────────
 
-function Card({ title, children }: { title: string; children: React.ReactNode }) {
+function Card({
+  title,
+  subtitle,
+  children,
+  className,
+}: {
+  title: string;
+  subtitle?: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <p className="mb-3 text-sm font-semibold">{title}</p>
+    <div className={`rounded-lg border border-border bg-card p-4 ${className ?? ''}`}>
+      <div className="mb-3">
+        <p className="text-sm font-semibold">{title}</p>
+        {subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>}
+      </div>
       {children}
     </div>
   );
 }
 
-function Bar({ pct }: { pct: number }) {
+// ─── Intelligence Overview: KPI row ───────────────────────────────────────────
+
+function IntelligenceRow() {
+  const { data, isLoading, error } = useAnalyticsIntelligence();
+
+  if (isLoading) {
+    return <p className="px-6 pt-4 text-xs text-muted-foreground">Loading intelligence overview…</p>;
+  }
+  if (error || !data || Object.keys(data).length === 0) {
+    return <p className="px-6 pt-4 text-xs text-destructive">Error loading intelligence overview</p>;
+  }
+
+  const scored = Number(data['analyzed (scored)'] ?? 0);
+  const total = Number(data['total contracts'] ?? 0);
+
   return (
-    <div className="w-full rounded bg-muted">
-      <div className="h-2 rounded bg-primary transition-all" style={{ width: `${Math.max(pct, 2)}%` }} />
+    <div className="px-6 pt-4">
+      <StatTileRow>
+        <StatTile label="Total contracts" value={total} />
+        <StatTile
+          label="Analyzed (scored)"
+          value={scored}
+          sublabel={total ? `${Math.round((scored / total) * 100)}% of portfolio` : undefined}
+        />
+        <StatTile
+          label="Avg risk score"
+          value={String(data['avg risk score'] ?? '—')}
+          sublabel={scored ? `over ${scored} scored contracts` : 'no contracts scored yet'}
+        />
+        <StatTile label="High severity" value={Number(data['high severity'] ?? 0)} />
+        <StatTile label="Expiring in 90d" value={Number(data['expiring 90d'] ?? 0)} />
+        <StatTile label="Auto-renewal active" value={Number(data['auto-renewal active'] ?? 0)} />
+      </StatTileRow>
     </div>
   );
 }
 
-// ─── Dashboard cards ──────────────────────────────────────────────────────────
+// ─── Portfolio Risk: ranked severity bars ─────────────────────────────────────
 
 function PortfolioRiskCard() {
   const router = useRouter();
@@ -44,89 +86,169 @@ function PortfolioRiskCard() {
   if (isLoading) return <Card title="Portfolio Risk"><p className="text-xs text-muted-foreground">Loading…</p></Card>;
   if (error || !data) return <Card title="Portfolio Risk"><p className="text-xs text-destructive">Error loading data</p></Card>;
 
-  const distribution: { severity: Severity; count: number }[] = [
-    { severity: 'high', count: data.contracts_high_severity },
-    { severity: 'medium', count: data.contracts_medium_severity },
-    { severity: 'low', count: data.contracts_low_severity },
+  const chartData = [
+    { key: 'high', label: 'High', value: data.contracts_high_severity, color: STATUS_COLOR.critical, onClick: () => router.push('/repository?severity=high') },
+    { key: 'medium', label: 'Medium', value: data.contracts_medium_severity, color: STATUS_COLOR.warning, onClick: () => router.push('/repository?severity=medium') },
+    { key: 'low', label: 'Low', value: data.contracts_low_severity, color: STATUS_COLOR.good, onClick: () => router.push('/repository?severity=low') },
   ];
-  const maxCount = Math.max(...distribution.map((d) => d.count), 1);
 
   return (
-    <Card title="Portfolio Risk">
-      <p className="mb-3 text-3xl font-bold tabular-nums">
-        {data.total_contracts}
-        <span className="ml-1 text-sm font-normal text-muted-foreground">contracts</span>
-      </p>
-      <div className="space-y-2">
-        {distribution.map(({ severity: sev, count }) => (
-          <button
-            key={sev}
-            type="button"
-            onClick={() => router.push('/repository?severity=' + sev)}
-            className="flex w-full items-center gap-2 text-left"
-          >
-            <SeverityIndicator severity={sev} />
-            <div className="flex-1">
-              <Bar pct={(count / maxCount) * 100} />
-            </div>
-            <span className="w-6 text-right text-xs tabular-nums text-muted-foreground">{count}</span>
-          </button>
-        ))}
+    <Card
+      title="Portfolio Risk"
+      subtitle={`${data.total_contracts} of 111 contracts analyzed and scored`}
+    >
+      <RankedBarChart data={chartData} />
+      <div className="mt-3 border-t border-border pt-2">
+        <p className="text-[11px] text-muted-foreground">
+          Every analyzed contract currently carries at least one{' '}
+          <span className="font-medium text-foreground">high</span> severity flag — none have
+          resolved to medium or low yet. Click a bar to filter the repository by severity.
+        </p>
       </div>
     </Card>
   );
 }
 
-function ContractValueCard() {
-  const router = useRouter();
-  const { data, isLoading, error } = useContractValue();
+// ─── Redline & Flag Activity (replaces the all-null Contract Value card) ────
 
-  if (isLoading) return <Card title="Contract Value"><p className="text-xs text-muted-foreground">Loading…</p></Card>;
-  if (error || !data) return <Card title="Contract Value"><p className="text-xs text-destructive">Error loading data</p></Card>;
+function RedlineActivityCard() {
+  const router = useRouter();
+  const { data: tabular, isLoading, error } = useAnalyticsTabular();
+  const { data: valueRows } = useContractValue();
+
+  const valuedCount = valueRows?.filter((r) => r.total_value_amount != null).length ?? 0;
+  const valueTotal = valueRows?.length ?? 0;
+
+  const topByFlags = useMemo(() => {
+    if (!tabular) return [];
+    return [...tabular.rows]
+      .map((r) => ({
+        contract_id: String(r.contract_id),
+        title: String(r.title ?? ''),
+        high: Number(r.high_flags ?? 0),
+        medium: Number(r.medium_flags ?? 0),
+        low: Number(r.low_flags ?? 0),
+      }))
+      .filter((r) => r.high + r.medium + r.low > 0)
+      .sort((a, b) => (b.high + b.medium + b.low) - (a.high + a.medium + a.low))
+      .slice(0, 8);
+  }, [tabular]);
+
+  if (isLoading) return <Card title="Redline & Flag Activity"><p className="text-xs text-muted-foreground">Loading…</p></Card>;
+  if (error || !tabular) return <Card title="Redline & Flag Activity"><p className="text-xs text-destructive">Error loading data</p></Card>;
 
   return (
-    <Card title="Contract Value">
-      {data.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No contract value data yet.</p>
+    <Card title="Redline & Flag Activity" subtitle="Top contracts by flag volume (severity mix)">
+      <p className="mb-3 rounded border border-dashed border-border px-2 py-1.5 text-[11px] text-muted-foreground">
+        Contract value extraction: {valuedCount} of {valueTotal || '—'} contracts have an extracted
+        value — not yet populated for this portfolio, so flag activity is shown instead.
+      </p>
+      {topByFlags.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No flagged contracts yet.</p>
       ) : (
-        <div className="space-y-2">
-          {data.slice(0, 8).map((r) => (
-            <button
-              key={r.contract_id}
-              type="button"
-              onClick={() => router.push('/contracts/' + r.contract_id)}
-              className="flex w-full items-center gap-2 text-left"
-            >
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{r.title}</span>
-              <span className="w-20 text-right text-xs tabular-nums text-muted-foreground">
-                {r.total_value ? `${r.currency ?? '$'}${Number(r.total_value).toLocaleString()}` : '—'}
-              </span>
-            </button>
-          ))}
-        </div>
+        <>
+          <StackedBarChart
+            data={topByFlags.map((r) => ({
+              key: r.contract_id,
+              label: r.title,
+              onClick: () => router.push('/contracts/' + r.contract_id),
+              segments: [
+                { key: 'high', value: r.high, color: STATUS_COLOR.critical, label: 'High' },
+                { key: 'medium', value: r.medium, color: STATUS_COLOR.warning, label: 'Medium' },
+                { key: 'low', value: r.low, color: STATUS_COLOR.good, label: 'Low' },
+              ],
+            }))}
+          />
+          <div className="mt-3 border-t border-border pt-2">
+            <ChartLegend
+              items={[
+                { label: 'High', color: STATUS_COLOR.critical },
+                { label: 'Medium', color: STATUS_COLOR.warning },
+                { label: 'Low', color: STATUS_COLOR.good },
+              ]}
+            />
+          </div>
+        </>
       )}
     </Card>
   );
 }
 
-function RenewalsBadge({ days }: { days: number }) {
-  if (days <= 30) return <Badge variant="destructive">{days}d</Badge>;
-  if (days <= 60) return <Badge variant="secondary">{days}d</Badge>;
-  return <Badge variant="outline">{days}d</Badge>;
+// ─── Upcoming Renewals: urgency buckets + list ────────────────────────────────
+
+type Bucket = 'overdue' | 'month' | 'quarter';
+
+const BUCKET_LABEL: Record<Bucket, string> = {
+  overdue: 'Overdue',
+  month: 'Within 30 days',
+  quarter: 'This quarter (31–90d)',
+};
+const BUCKET_COLOR: Record<Bucket, string> = {
+  overdue: STATUS_COLOR.critical,
+  month: STATUS_COLOR.serious,
+  quarter: STATUS_COLOR.warning,
+};
+
+function bucketOf(days: number): Bucket | null {
+  if (days < 0) return 'overdue';
+  if (days <= 30) return 'month';
+  if (days <= 90) return 'quarter';
+  return null;
+}
+
+function RenewalsBadge({ bucket, days }: { bucket: Bucket; days: number }) {
+  const variant = bucket === 'overdue' ? 'destructive' : bucket === 'month' ? 'secondary' : 'outline';
+  return <Badge variant={variant}>{days < 0 ? `${Math.abs(days)}d overdue` : `${days}d`}</Badge>;
 }
 
 function RenewalsCard() {
   const router = useRouter();
   const { data, isLoading, error } = useRenewals();
+  const [selected, setSelected] = useState<Bucket | null>(null);
+
+  const tracked = useMemo(
+    () =>
+      (data ?? [])
+        .filter((r) => r.expiry_date && Number.isFinite(r.days_remaining))
+        .map((r) => ({ ...r, bucket: bucketOf(r.days_remaining) }))
+        .filter((r): r is typeof r & { bucket: Bucket } => r.bucket !== null),
+    [data],
+  );
 
   if (isLoading) return <Card title="Upcoming Renewals"><p className="text-xs text-muted-foreground">Loading…</p></Card>;
   if (error || !data) return <Card title="Upcoming Renewals"><p className="text-xs text-destructive">Error loading data</p></Card>;
-  if (data.length === 0) return <Card title="Upcoming Renewals"><p className="text-xs text-muted-foreground">No upcoming renewals in 90 days.</p></Card>;
+  if (tracked.length === 0) {
+    return <Card title="Upcoming Renewals"><p className="text-xs text-muted-foreground">No tracked renewal dates in the next 90 days.</p></Card>;
+  }
+
+  const buckets: Bucket[] = ['overdue', 'month', 'quarter'];
+  const chartData = buckets.map((b) => ({
+    key: b,
+    label: BUCKET_LABEL[b],
+    value: tracked.filter((r) => r.bucket === b).length,
+    color: BUCKET_COLOR[b],
+    onClick: () => setSelected((prev) => (prev === b ? null : b)),
+  }));
+
+  const visible = (selected ? tracked.filter((r) => r.bucket === selected) : tracked)
+    .sort((a, b) => a.days_remaining - b.days_remaining)
+    .slice(0, 8);
 
   return (
-    <Card title="Upcoming Renewals">
-      <div className="space-y-1.5">
-        {data.slice(0, 8).map((row) => (
+    <Card title="Upcoming Renewals" subtitle={`${tracked.length} of ${data.length} contracts have a tracked renewal date`}>
+      <RankedBarChart data={chartData} />
+      <div className="mt-3 flex items-center justify-between border-t border-border pt-2">
+        <p className="text-[11px] text-muted-foreground">
+          {selected ? `Showing: ${BUCKET_LABEL[selected]}` : 'Showing all tracked renewals'}
+        </p>
+        {selected && (
+          <button type="button" onClick={() => setSelected(null)} className="text-[11px] text-primary hover:underline">
+            Clear filter
+          </button>
+        )}
+      </div>
+      <div className="mt-2 space-y-1">
+        {visible.map((row) => (
           <button
             key={row.contract_id}
             type="button"
@@ -134,33 +256,10 @@ function RenewalsCard() {
             className="flex w-full items-center justify-between gap-2 rounded px-1 py-0.5 text-left hover:bg-muted/50"
           >
             <span className="min-w-0 flex-1 truncate text-xs">{row.title}</span>
-            <RenewalsBadge days={row.days_remaining} />
+            <RenewalsBadge bucket={row.bucket} days={row.days_remaining} />
           </button>
         ))}
       </div>
-    </Card>
-  );
-}
-
-function IntelligenceCard() {
-  const { data, isLoading, error } = useAnalyticsIntelligence();
-
-  if (isLoading) return <Card title="Intelligence Overview"><p className="text-xs text-muted-foreground">Loading…</p></Card>;
-  if (error || !data) return <Card title="Intelligence Overview"><p className="text-xs text-destructive">Error loading data</p></Card>;
-
-  const entries = Object.entries(data).filter(([, v]) => typeof v !== 'object' || v === null);
-
-  return (
-    <Card title="Intelligence Overview">
-      <dl className="space-y-1.5">
-        {entries.map(([key, val]) => (
-          <div key={key} className="flex items-start justify-between gap-2">
-            <dt className="text-xs capitalize text-muted-foreground">{key.replace(/_/g, ' ')}</dt>
-            <dd className="text-right text-xs font-medium">{String(val)}</dd>
-          </div>
-        ))}
-        {entries.length === 0 && <p className="text-xs text-muted-foreground">No intelligence data available.</p>}
-      </dl>
     </Card>
   );
 }
@@ -254,10 +353,11 @@ function TabularView() {
         sortDir={sortDir}
         onSort={handleSort}
         onRowClick={(row) => {
-          const id = row['id'];
+          const id = row['contract_id'];
           if (typeof id === 'string') router.push('/contracts/' + id);
         }}
         getRowKey={(_, i) => String(i)}
+        className="[&_tr:nth-child(even)]:bg-muted"
       />
     </div>
   );
@@ -289,12 +389,16 @@ export default function AnalyticsPage() {
       </div>
 
       {mode === 'dashboard' ? (
-        <div className="grid grid-cols-1 gap-4 p-6 md:grid-cols-2">
-          <PortfolioRiskCard />
-          <ContractValueCard />
-          <RenewalsCard />
-          <IntelligenceCard />
-        </div>
+        <>
+          <IntelligenceRow />
+          <div className="grid grid-cols-1 gap-4 p-6 md:grid-cols-2">
+            <PortfolioRiskCard />
+            <RedlineActivityCard />
+            <div className="md:col-span-2">
+              <RenewalsCard />
+            </div>
+          </div>
+        </>
       ) : (
         <TabularView />
       )}

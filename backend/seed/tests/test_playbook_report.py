@@ -317,13 +317,13 @@ def test_fill_rates_cover_every_optional_field() -> None:
         ("rule_parameter", models.Parameter),
         ("red_line (rule)", models.RedLine),
         ("rule_objection", models.Objection),
+        ("rule_dependency", models.Dependency),
         ("rule_test_case", models.TestCase),
         ("escalation_policy", models.EscalationPolicy),
     ):
         optional = {n for n, f in model.model_fields.items() if not f.is_required()}
         assert optional, label
         assert {f for (m, f) in rates if m == label} == optional
-    assert not any(m == "rule_dependency" for m, _ in rates)  # it has no optional field
 
     rules = raw_rules(VALID)
     positions = [p for r in rules for p in r["positions"]]

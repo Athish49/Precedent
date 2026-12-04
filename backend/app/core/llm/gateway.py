@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 
 import anthropic
 from anthropic._models import TypeAdapter as _AnthropicTypeAdapter
@@ -14,8 +15,6 @@ from anthropic.lib._parse._response import parse_beta_response
 from anthropic.lib._parse._transform import transform_schema
 
 from app.core.config import get_settings
-from app.core.llm.errors import LLMError
-from app.core.llm.registry import get_model_for_task
 
 # ============================================================
 # >>> TEMPORARY DEV BYPASS IMPORT <<<
@@ -24,6 +23,8 @@ from app.core.llm.registry import get_model_for_task
 # and the `llm_file_queue_bypass` setting once testing is done.
 # ============================================================
 from app.core.llm.dev_bypass import bypass_batch, bypass_structured, bypass_text
+from app.core.llm.errors import LLMError
+from app.core.llm.registry import get_model_for_task, get_temperature_for_task
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,10 @@ logger = logging.getLogger(__name__)
 # ``playbook_verification.md`` for which contracts still truncate even at
 # this higher ceiling, rather than raising it further to force a pass.
 _MAX_TOKENS = 8192
+
+# Default ceiling on how long call_batch_results/call_batch will poll a
+# Message Batch before giving up (the Batches API itself can take up to 24h).
+_DEFAULT_POLL_DEADLINE_SECONDS = 1800.0
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -119,6 +124,7 @@ def call_structured[T](
     """
     settings = get_settings()
     model = get_model_for_task(task, settings)
+    temperature = get_temperature_for_task(task)
     client = _build_client()
 
     system, user_messages = _split_messages(messages, cache_prefix)
@@ -153,6 +159,8 @@ def call_structured[T](
     }
     if system is not None:
         kwargs["system"] = system  # type: ignore[assignment]
+    if temperature is not None:
+        kwargs["temperature"] = temperature
 
     response = client.beta.messages.parse(**kwargs)
 
@@ -193,6 +201,7 @@ def call_text(
     """
     settings = get_settings()
     model = get_model_for_task(task, settings)
+    temperature = get_temperature_for_task(task)
     client = _build_client()
 
     system, user_messages = _split_messages(messages, cache_prefix)
@@ -225,6 +234,8 @@ def call_text(
     }
     if system is not None:
         kwargs["system"] = system  # type: ignore[assignment]
+    if temperature is not None:
+        kwargs["temperature"] = temperature
 
     response = client.beta.messages.parse(**kwargs)
 
@@ -243,19 +254,39 @@ def call_text(
     raise LLMError(f"LLM returned no text content for task={task!r}")
 
 
-def call_batch[T](
+@dataclass(frozen=True)
+class BatchItemResult[T]:
+    """One item's outcome from :func:`call_batch_results`.
+
+    Exactly one of ``value``/``error`` is meaningful, matching ``ok`` — this
+    lets a caller keep the rest of a batch's results when one item fails
+    (refusal, malformed/truncated JSON, or a non-``succeeded`` result type
+    such as ``errored``/``canceled``/``expired``) instead of losing the whole
+    batch to a single bad item.
+    """
+
+    custom_id: str
+    ok: bool
+    value: T | None = None
+    error: str | None = None
+
+
+def call_batch_results[T](
     task: str,
     items: list[dict],
     response_model: type[T],
     cache_prefix: str | None = None,
     *,
     poll_interval: float = 2.0,
-) -> dict[str, T]:
+    poll_deadline_seconds: float = _DEFAULT_POLL_DEADLINE_SECONDS,
+) -> dict[str, BatchItemResult[T]]:
     """Send multiple structured LLM calls as a single batch.
 
     Uses the Anthropic Message Batches API to submit all items in one request,
-    polls until the batch completes, then returns validated model instances keyed
-    by each item's ``custom_id``.
+    polls until the batch completes, then returns one ``BatchItemResult`` per
+    ``custom_id`` — a per-item success/error outcome, never raising for an
+    individual item's failure. Use ``call_batch`` instead if you want the old
+    all-or-nothing raising behavior.
 
     Args:
         task: Logical task name used for model routing (see ``registry.py``).
@@ -267,16 +298,24 @@ def call_batch[T](
         cache_prefix: If set, the first system message in each item is wrapped
             with ``cache_control={"type": "ephemeral"}`` for prompt caching.
         poll_interval: Seconds to wait between status polls (default: 2).
+        poll_deadline_seconds: Give up polling and raise ``LLMError`` for the
+            whole batch (not a per-item error — the batch itself never
+            reached ``ended``) once this many seconds have elapsed (default:
+            1800 = 30 minutes). The Batches API itself can take up to 24h, so
+            this is a deliberate budget for a request-path caller, not a
+            reflection of the real SLA.
 
     Returns:
-        ``dict[custom_id, validated_response_model_instance]`` for every item.
+        ``dict[custom_id, BatchItemResult]`` for every item.
 
     Raises:
-        LLMError: If any item returns a refusal, error, cancellation, expiry,
-            or a ``None`` parsed output.
+        LLMError: Only if the batch does not reach ``ended`` within
+            *poll_deadline_seconds*. Individual item failures are reported
+            via each ``BatchItemResult.ok``/``error``, not raised.
     """
     settings = get_settings()
     model = get_model_for_task(task, settings)
+    temperature = get_temperature_for_task(task)
     client = _build_client()
 
     # ============================================================
@@ -294,14 +333,17 @@ def call_batch[T](
             bypass_items.append(
                 {"custom_id": item["id"], "system": b_system, "messages": b_user_messages}
             )
-        results = bypass_batch(
+        bypassed = bypass_batch(
             task=task,
             intended_model=model,
             items=bypass_items,
             response_model=response_model,
         )
         # >>> TEMPORARY DEV BYPASS — END <<<
-        return results
+        return {
+            custom_id: BatchItemResult(custom_id=custom_id, ok=True, value=value)
+            for custom_id, value in bypassed.items()
+        }
     # ============================================================
     # >>> TEMPORARY DEV BYPASS — END (real call resumes below) <<<
     # ============================================================
@@ -332,6 +374,8 @@ def call_batch[T](
         }
         if system is not None:
             params["system"] = system
+        if temperature is not None:
+            params["temperature"] = temperature
         requests.append({"custom_id": item["id"], "params": params})
 
     # Structured outputs is itself a beta feature; ``parse()`` always adds
@@ -342,25 +386,42 @@ def call_batch[T](
     )
     logger.debug("LLM batch created batch_id=%s task=%s items=%d", batch.id, task, len(items))
 
-    # Poll until processing ends.
+    # Poll until processing ends, or give up after poll_deadline_seconds.
+    # Elapsed time is tracked as poll_count * poll_interval rather than a
+    # wall-clock read so this stays deterministic under a mocked `time`
+    # module (tests patch `app.core.llm.gateway.time` wholesale).
+    poll_count = 0
     while batch.processing_status != "ended":
+        elapsed = poll_count * poll_interval
+        if elapsed >= poll_deadline_seconds:
+            raise LLMError(
+                f"LLM batch batch_id={batch.id!r} task={task!r} did not reach 'ended' "
+                f"within {poll_deadline_seconds}s (status={batch.processing_status!r})"
+            )
         time.sleep(poll_interval)
+        poll_count += 1
         batch = client.beta.messages.batches.retrieve(batch.id)
         logger.debug(
             "LLM batch status batch_id=%s status=%s", batch.id, batch.processing_status
         )
 
-    # Collect and validate results.
-    results: dict[str, T] = {}
+    # Collect and validate results — per item, never raising here.
+    results: dict[str, BatchItemResult[T]] = {}
     for result in client.beta.messages.batches.results(batch.id):
         custom_id = result.custom_id
         res = result.result
 
+        # Covers errored/canceled/expired alike — all are "not succeeded".
         if res.type != "succeeded":
-            raise LLMError(
-                f"LLM batch item custom_id={custom_id!r} failed with result type={res.type!r} "
-                f"(task={task!r})"
+            results[custom_id] = BatchItemResult(
+                custom_id=custom_id,
+                ok=False,
+                error=(
+                    f"LLM batch item custom_id={custom_id!r} failed with result "
+                    f"type={res.type!r} (task={task!r})"
+                ),
             )
+            continue
 
         # ``batches.results()`` returns a raw ``BetaMessage`` (the batch
         # endpoint never runs it through ``parse()``'s response wrapping),
@@ -369,32 +430,88 @@ def call_batch[T](
         # ``output_config`` schema this batch asked for.
         stop_reason = res.message.stop_reason
         if stop_reason == "refusal":
-            raise LLMError(
-                f"LLM batch item custom_id={custom_id!r} returned no structured output "
-                f"(task={task!r}, stop_reason={stop_reason!r})"
+            results[custom_id] = BatchItemResult(
+                custom_id=custom_id,
+                ok=False,
+                error=(
+                    f"LLM batch item custom_id={custom_id!r} returned no structured output "
+                    f"(task={task!r}, stop_reason={stop_reason!r})"
+                ),
             )
+            continue
 
         # ``parse_beta_response`` validates each text block's JSON against
         # ``response_model`` and raises ``pydantic.ValidationError`` on
         # malformed/truncated output (e.g. ``stop_reason="max_tokens"``).
-        # Surface that as ``LLMError`` like every other batch-item failure.
+        # Surface that as a per-item error like every other failure mode.
         try:
             parsed_message = parse_beta_response(
                 output_format=response_model, response=res.message
             )
         except ValueError as exc:  # pydantic.ValidationError subclasses ValueError
-            raise LLMError(
-                f"LLM batch item custom_id={custom_id!r} returned invalid structured output "
-                f"(task={task!r}, stop_reason={stop_reason!r}): {exc}"
-            ) from exc
+            results[custom_id] = BatchItemResult(
+                custom_id=custom_id,
+                ok=False,
+                error=(
+                    f"LLM batch item custom_id={custom_id!r} returned invalid structured "
+                    f"output (task={task!r}, stop_reason={stop_reason!r}): {exc}"
+                ),
+            )
+            continue
         parsed = parsed_message.parsed_output
 
         if parsed is None:
-            raise LLMError(
-                f"LLM batch item custom_id={custom_id!r} returned no structured output "
-                f"(task={task!r}, stop_reason={stop_reason!r})"
+            results[custom_id] = BatchItemResult(
+                custom_id=custom_id,
+                ok=False,
+                error=(
+                    f"LLM batch item custom_id={custom_id!r} returned no structured output "
+                    f"(task={task!r}, stop_reason={stop_reason!r})"
+                ),
             )
+            continue
 
-        results[custom_id] = parsed  # type: ignore[assignment]
+        results[custom_id] = BatchItemResult(custom_id=custom_id, ok=True, value=parsed)
 
     return results
+
+
+def call_batch[T](
+    task: str,
+    items: list[dict],
+    response_model: type[T],
+    cache_prefix: str | None = None,
+    *,
+    poll_interval: float = 2.0,
+    poll_deadline_seconds: float = _DEFAULT_POLL_DEADLINE_SECONDS,
+) -> dict[str, T]:
+    """Backward-compatible wrapper over ``call_batch_results``.
+
+    Raises ``LLMError`` on the first item failure (refusal, malformed
+    output, or non-``succeeded`` result type), discarding the rest of the
+    batch — the original all-or-nothing behavior existing callers expect.
+    New code that wants to keep the other items' results when one item
+    fails should call ``call_batch_results`` directly.
+
+    Returns:
+        ``dict[custom_id, validated_response_model_instance]`` for every item.
+
+    Raises:
+        LLMError: If any item returns a refusal, error, cancellation, expiry,
+            or a ``None`` parsed output, or if the batch does not reach
+            ``ended`` within *poll_deadline_seconds*.
+    """
+    item_results = call_batch_results(
+        task,
+        items,
+        response_model,
+        cache_prefix=cache_prefix,
+        poll_interval=poll_interval,
+        poll_deadline_seconds=poll_deadline_seconds,
+    )
+    values: dict[str, T] = {}
+    for custom_id, item_result in item_results.items():
+        if not item_result.ok:
+            raise LLMError(item_result.error)
+        values[custom_id] = item_result.value  # type: ignore[assignment]
+    return values

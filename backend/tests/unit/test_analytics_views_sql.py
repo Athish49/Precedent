@@ -28,6 +28,7 @@ _VIEWS_SQL = _BACKEND / "db" / "views.sql"
 
 _TABLES = (
     "alert",
+    "analysis_run",
     "contract",
     "contract_metadata",
     "decision_event",
@@ -36,6 +37,7 @@ _TABLES = (
     "party",
     "redline",
     "risk_score",
+    "rule_position",
 )
 # A bare table name directly after FROM / JOIN, i.e. not schema-qualified.
 _UNQUALIFIED_TABLE = re.compile(rf"\b(?:FROM|JOIN)\s+(?:{'|'.join(_TABLES)})\b")
@@ -51,6 +53,10 @@ def _m004() -> ModuleType:
 
 def _m018() -> ModuleType:
     return importlib.import_module("migrations.versions.018_doc_proc_analytics_views")
+
+
+def _m021() -> ModuleType:
+    return importlib.import_module("migrations.versions.021_analysis_run_constraints")
 
 
 def _normalise(sql: str) -> str:
@@ -218,17 +224,101 @@ def test_018_follows_the_schema_setting(monkeypatch: pytest.MonkeyPatch) -> None
         assert not _UNQUALIFIED_TABLE.search(sql), sql
 
 
+def test_021_revision() -> None:
+    m = _m021()
+    assert m.revision == "u1v2w3x4y5z6"
+    assert m.down_revision == "t0u1v2w3x4y5"
+
+
+def test_021_upgrade_and_downgrade_are_callable() -> None:
+    m = _m021()
+    assert callable(m.upgrade)
+    assert callable(m.downgrade)
+
+
+def test_021_branch_labels_and_depends_on_are_none() -> None:
+    m = _m021()
+    assert m.branch_labels is None
+    assert m.depends_on is None
+
+
+def test_021_upgrade_rewrites_portfolio_risk_and_adds_rule_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """021's view statements are produced by ``_upgrade_views()``, called
+    unconditionally (offline or online) at the end of ``upgrade()`` --
+    only the row-level backfill is skipped offline."""
+    m = _m021()
+    monkeypatch.setattr(m.context, "is_offline_mode", lambda: True)
+    schema = get_settings().db_schema
+    statements = _executed(m, "upgrade", monkeypatch)
+
+    assert len(statements) == 4
+    drop_pr, create_pr, drop_ru, create_ru = statements
+    assert _normalise(drop_pr) == f"DROP VIEW IF EXISTS {schema}.v_portfolio_risk"
+    assert _normalise(create_pr).startswith(f"CREATE VIEW {schema}.v_portfolio_risk AS")
+    assert "analysis_run" in create_pr
+    assert "max_zone" in create_pr
+    assert "red_count" in create_pr
+    # The old ad-hoc 3/2/1 weighting is gone, replaced with scoring's real
+    # geometric 9/3/1 scale (P2-M).
+    assert "WHEN 'high' THEN 9" in create_pr
+    assert "WHEN 'high' THEN 3" not in create_pr
+
+    assert _normalise(drop_ru) == f"DROP VIEW IF EXISTS {schema}.v_rule_usage"
+    assert _normalise(create_ru).startswith(f"CREATE VIEW {schema}.v_rule_usage AS")
+    assert not _UNQUALIFIED_TABLE.search(create_pr), create_pr
+    assert not _UNQUALIFIED_TABLE.search(create_ru), create_ru
+
+
+def test_021_downgrade_restores_018_portfolio_risk_and_drops_rule_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    m = _m021()
+    schema = get_settings().db_schema
+    statements = _executed(m, "downgrade", monkeypatch)
+
+    drop_ru, drop_pr, create_pr = statements[0], statements[1], statements[2]
+    assert _normalise(drop_ru) == f"DROP VIEW IF EXISTS {schema}.v_rule_usage"
+    assert _normalise(drop_pr) == f"DROP VIEW IF EXISTS {schema}.v_portfolio_risk"
+    # Restores 018's exact definition: old 3/2/1 weighting, no analysis_run.
+    assert "WHEN 'high' THEN 3" in create_pr
+    assert "analysis_run" not in create_pr
+    assert "max_zone" not in create_pr
+
+
 def test_views_sql_reference_file_matches_migration(monkeypatch: pytest.MonkeyPatch) -> None:
-    """db/views.sql is the readable copy of the views' current definition,
-    migration 018 (which supersedes 009's original, untyped SQL)."""
-    m = _m018()
+    """``db/views.sql`` is the readable copy of each view's current
+    definition. ``v_contract_intelligence``, ``v_contract_value``,
+    ``v_tabular_review`` and ``v_renewal_dashboard`` still come from
+    migration 018; ``v_portfolio_risk`` was rewritten, and ``v_rule_usage``
+    was added, by migration 021 (task 4.5)."""
+    m018 = _m018()
+    m021 = _m021()
     schema = get_settings().db_schema
 
     def squash(sql: str) -> str:
         # Layout differs between the two copies; compare ignoring whitespace.
         return "".join(sql.split()).rstrip(";")
 
-    from_migration = [squash(sql) for sql in _executed(m, "upgrade", monkeypatch)]
+    statements_018 = [squash(sql) for sql in _executed(m018, "upgrade", monkeypatch)]
+    # m021's upgrade() checks context.is_offline_mode() before backfilling
+    # (it must skip the backfill offline, same pattern as migration 020).
+    monkeypatch.setattr(m021.context, "is_offline_mode", lambda: True)
+    statements_021 = [squash(sql) for sql in _executed(m021, "upgrade", monkeypatch)]
+    # m018 pairs are (drop, create) per view, in VIEW_NAMES order:
+    # contract_intelligence, portfolio_risk, contract_value, tabular_review,
+    # renewal_dashboard. Only portfolio_risk (pair index 1) is superseded.
+    # m021's _upgrade_views() emits exactly 4 op.execute calls, in order:
+    # drop/create v_portfolio_risk, drop/create v_rule_usage.
+    from_migration = (
+        statements_018[0:2]  # v_contract_intelligence
+        + statements_021[0:2]  # v_portfolio_risk (021's version)
+        + statements_018[4:6]  # v_contract_value
+        + statements_018[6:8]  # v_tabular_review
+        + statements_018[8:10]  # v_renewal_dashboard
+        + statements_021[2:4]  # v_rule_usage (new)
+    )
 
     text = _VIEWS_SQL.read_text(encoding="utf-8")
     # The file never names the schema; it uses the psql variable :"schema".

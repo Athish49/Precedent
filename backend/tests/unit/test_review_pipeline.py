@@ -133,6 +133,19 @@ async def test_happy_path_returns_pipeline_result():
     render_result = _make_render_result()
 
     with (
+        patch(
+            f"{_MODULE}.review_run_repo.create_review_run",
+            new=AsyncMock(
+                side_effect=lambda session, run: (
+                    setattr(run, "id", run.id or uuid.uuid4()),
+                    run,
+                )[1]
+            ),
+        ),
+        patch(
+            f"{_MODULE}.analysis_repo.get_current_run",
+            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+        ),
         patch(f"{_MODULE}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{_MODULE}.routing.resolve", new=AsyncMock(return_value=_make_resolved())),
         patch(
@@ -191,6 +204,19 @@ async def test_concurrent_fetch_calls_both_gather_dependencies():
     analysis = AnalysisResult(flags=[], risk=None)
 
     with (
+        patch(
+            f"{_MODULE}.review_run_repo.create_review_run",
+            new=AsyncMock(
+                side_effect=lambda session, run: (
+                    setattr(run, "id", run.id or uuid.uuid4()),
+                    run,
+                )[1]
+            ),
+        ),
+        patch(
+            f"{_MODULE}.analysis_repo.get_current_run",
+            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+        ),
         patch(f"{_MODULE}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{_MODULE}.routing.resolve", new=resolve_mock),
         patch(f"{_MODULE}.clause_repo.get_clauses_for_contract", new=clauses_mock),
@@ -224,6 +250,19 @@ async def test_empty_flags_produces_no_redlines_and_no_llm_call():
     llm_mock = MagicMock()
 
     with (
+        patch(
+            f"{_MODULE}.review_run_repo.create_review_run",
+            new=AsyncMock(
+                side_effect=lambda session, run: (
+                    setattr(run, "id", run.id or uuid.uuid4()),
+                    run,
+                )[1]
+            ),
+        ),
+        patch(
+            f"{_MODULE}.analysis_repo.get_current_run",
+            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+        ),
         patch(f"{_MODULE}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{_MODULE}.routing.resolve", new=AsyncMock(return_value=_make_resolved())),
         patch(
@@ -258,6 +297,19 @@ async def test_stance_filter_light_skips_low_severity_flags():
     llm_mock = MagicMock()
 
     with (
+        patch(
+            f"{_MODULE}.review_run_repo.create_review_run",
+            new=AsyncMock(
+                side_effect=lambda session, run: (
+                    setattr(run, "id", run.id or uuid.uuid4()),
+                    run,
+                )[1]
+            ),
+        ),
+        patch(
+            f"{_MODULE}.analysis_repo.get_current_run",
+            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+        ),
         patch(f"{_MODULE}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{_MODULE}.routing.resolve", new=AsyncMock(return_value=_make_resolved())),
         patch(
@@ -286,9 +338,20 @@ def _position_response(kind: str, rung: int | None, language: str):
 
     now = datetime.now(UTC)
     return RulePositionResponse(
-        id=uuid.uuid4(), rule_id=uuid.uuid4(), kind=kind, rung=rung, label=kind,
-        language=language, summary=None, zone="green", approver_role_id=None,
-        conditions=None, give_get=None, internal_note=None, created_at=now, updated_at=now,
+        id=uuid.uuid4(),
+        rule_id=uuid.uuid4(),
+        kind=kind,
+        rung=rung,
+        label=kind,
+        language=language,
+        summary=None,
+        zone="green",
+        approver_role_id=None,
+        conditions=None,
+        give_get=None,
+        internal_note=None,
+        created_at=now,
+        updated_at=now,
     )
 
 
@@ -310,6 +373,19 @@ async def _run_with_rule(rule: SimpleNamespace | None) -> tuple[MagicMock, Async
     persist_mock = AsyncMock(return_value=(_make_redline_row(contract_id), MagicMock()))
 
     with (
+        patch(
+            f"{_MODULE}.review_run_repo.create_review_run",
+            new=AsyncMock(
+                side_effect=lambda session, run: (
+                    setattr(run, "id", run.id or uuid.uuid4()),
+                    run,
+                )[1]
+            ),
+        ),
+        patch(
+            f"{_MODULE}.analysis_repo.get_current_run",
+            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+        ),
         patch(f"{_MODULE}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{_MODULE}.routing.resolve", new=AsyncMock(return_value=_make_resolved())),
         patch(f"{_MODULE}.routing.rules_by_clause_type", return_value=rules),
@@ -407,6 +483,19 @@ async def _run_with_family(flag_rule_key: str | None) -> tuple[MagicMock, AsyncM
     persist_mock = AsyncMock(return_value=(_make_redline_row(contract_id), MagicMock()))
 
     with (
+        patch(
+            f"{_MODULE}.review_run_repo.create_review_run",
+            new=AsyncMock(
+                side_effect=lambda session, run: (
+                    setattr(run, "id", run.id or uuid.uuid4()),
+                    run,
+                )[1]
+            ),
+        ),
+        patch(
+            f"{_MODULE}.analysis_repo.get_current_run",
+            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+        ),
         patch(f"{_MODULE}.contract_repo.get_contract", new=AsyncMock(return_value=contract)),
         patch(f"{_MODULE}.routing.resolve", new=AsyncMock(return_value=resolved)),
         patch(

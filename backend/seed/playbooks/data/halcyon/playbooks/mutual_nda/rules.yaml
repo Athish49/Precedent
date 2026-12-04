@@ -1286,6 +1286,8 @@ rules:
           A residuals carve-out limits how meaningful the return-or-
           destruction obligation is for information retained in memory;
           flag both together when either is negotiated.
+        trigger: {zone_in: [green, yellow]}
+        requirement: {zone_in: [green, yellow]}
     test_cases:
       - name: No residuals language present
         expected_outcome: compliant

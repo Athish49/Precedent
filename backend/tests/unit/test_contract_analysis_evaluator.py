@@ -534,7 +534,11 @@ def test_parameter_red_line_matches_via_eq() -> None:
         "ci-named-schedule-only",
         "Confidential Information is limited to a named schedule.",
         condition_type="parameter",
-        condition={"parameter_key": "ci_scope_standard", "op": "eq", "value": "named_schedule_only"},
+        condition={
+            "parameter_key": "ci_scope_standard",
+            "op": "eq",
+            "value": "named_schedule_only",
+        },
     )
     rule = _rule()
     rule.red_lines = [red_line]
@@ -589,7 +593,11 @@ def test_parameter_red_line_does_not_match_when_key_absent() -> None:
         "ci-named-schedule-only",
         "Confidential Information is limited to a named schedule.",
         condition_type="parameter",
-        condition={"parameter_key": "ci_scope_standard", "op": "eq", "value": "named_schedule_only"},
+        condition={
+            "parameter_key": "ci_scope_standard",
+            "op": "eq",
+            "value": "named_schedule_only",
+        },
     )
     rule = _rule(default_zone="yellow")
     rule.red_lines = [red_line]
@@ -608,7 +616,11 @@ def test_parameter_red_line_merges_with_existing_matched_red_lines() -> None:
         "ci-named-schedule-only",
         "Confidential Information is limited to a named schedule.",
         condition_type="parameter",
-        condition={"parameter_key": "ci_scope_standard", "op": "eq", "value": "named_schedule_only"},
+        condition={
+            "parameter_key": "ci_scope_standard",
+            "op": "eq",
+            "value": "named_schedule_only",
+        },
     )
     rule = _rule()
     rule.red_lines = [parameter_red_line]
@@ -716,9 +728,287 @@ def test_not_in_parameter_red_line() -> None:
     )
     rule = _rule(default_zone="yellow")
     rule.red_lines = [red_line]
-    assert evaluate_finding(
-        rule, ExtractedClause(parameter_values={"law": "ontario"})
-    ).red_line_id == red_line.id
-    assert evaluate_finding(
-        rule, ExtractedClause(parameter_values={"law": "ireland"})
-    ).red_line_id is None
+    assert (
+        evaluate_finding(rule, ExtractedClause(parameter_values={"law": "ontario"})).red_line_id
+        == red_line.id
+    )
+    assert (
+        evaluate_finding(rule, ExtractedClause(parameter_values={"law": "ireland"})).red_line_id
+        is None
+    )
+
+
+# ---------------------------------------------------------------------------
+# Task 1.1 — evaluator hardening (P1-C, P2-C, P2-D, P2-F, P2-G, preferred_value)
+# ---------------------------------------------------------------------------
+
+
+def test_fallback_rung_with_unknown_zone_coerces_to_red() -> None:
+    """P1-C: an unrecognised zone value on a matched rung (e.g. "amber",
+    a playbook-authoring typo) must not be trusted as-is -- the code owns
+    zones, not whatever wrote the rung."""
+    rule = _rule(default_zone="red")
+    fallback = _position("fallback", zone="amber", rung=1, label="Fallback 1")
+    result = evaluate_finding(rule, ExtractedClause(matched_position=fallback))
+    assert result.zone == "red"
+
+
+def test_default_zone_with_unknown_value_coerces_to_red() -> None:
+    """P1-C: step 5's default_zone also goes through normalize_zone."""
+    rule = _rule(default_zone="amber")
+    result = evaluate_finding(rule, ExtractedClause())
+    assert result.zone == "red"
+
+
+def test_block_red_line_wins_over_an_earlier_non_block_match() -> None:
+    """P2-C: when several red lines match the same clause, a later
+    `block`-action one must not be hidden behind an earlier non-block
+    match -- the gate only sees matched_red_lines[0] via red_line_id."""
+    warn_line = _red_line("warn-1", "A low-stakes warning.")
+    warn_line.action = "warn"
+    block_line = _red_line("block-1", "A hard stop.")
+    block_line.action = "block"
+    rule = _rule(default_zone="yellow")
+    result = evaluate_finding(rule, ExtractedClause(matched_red_lines=[warn_line, block_line]))
+    assert result.red_line_id == block_line.id
+
+
+def test_block_red_line_preference_keeps_first_when_none_is_block() -> None:
+    """When no matched red line is action="block", the first one still
+    wins (existing behavior, unchanged)."""
+    first = _red_line("warn-1", "First.")
+    first.action = "warn"
+    second = _red_line("warn-2", "Second.")
+    second.action = "warn"
+    rule = _rule(default_zone="yellow")
+    result = evaluate_finding(rule, ExtractedClause(matched_red_lines=[first, second]))
+    assert result.red_line_id == first.id
+
+
+def test_parameter_comparison_type_mismatch_fails_safe_to_red() -> None:
+    """P2-F: comparing an incompatible type against a numeric limit must
+    never raise -- it fails safe to red instead."""
+    param = _parameter(direction="lower_is_better", green_limit=12, yellow_limit=24)
+    assert zone_for_parameter(param, "not-a-number") == "red"
+    param_higher = _parameter(direction="higher_is_better", green_limit=90, yellow_limit=80)
+    assert zone_for_parameter(param_higher, {"unexpected": "dict"}) == "red"
+
+
+def test_parameter_type_mismatch_does_not_raise_inside_evaluate_finding() -> None:
+    """No TypeError should escape evaluate_finding for any combination of
+    string/number/dict/None limits (task 1.1 Done-when)."""
+    param = _parameter(direction="lower_is_better", green_limit=12, yellow_limit=24)
+    rule = _rule(parameters=[param], default_zone="red")
+    result = evaluate_finding(
+        rule, ExtractedClause(parameter_values={"cap_multiple_months": {"nested": "dict"}})
+    )
+    assert result.zone == "red"
+
+
+def test_set_membership_is_case_and_whitespace_insensitive() -> None:
+    """P2-G: "Ontario " and "ontario" are the same jurisdiction."""
+    param = _parameter(
+        direction="set_membership",
+        green_limit=["Ontario", "Delaware"],
+        yellow_limit=["Ireland"],
+    )
+    assert zone_for_parameter(param, "  ontario") == "green"
+    assert zone_for_parameter(param, "DELAWARE") == "green"
+    assert zone_for_parameter(param, "ireland ") == "yellow"
+
+
+def test_exact_is_case_and_whitespace_insensitive() -> None:
+    """P2-G: exact comparisons normalize strings before comparing."""
+    param = _parameter(
+        direction="exact", preferred_value="Net 30", green_limit=None, yellow_limit="Net 45"
+    )
+    assert zone_for_parameter(param, " net   30".replace("   ", " ")) == "green"
+    assert zone_for_parameter(param, "NET 45") == "yellow"
+
+
+def test_preferred_value_override_applies_in_exact_direction() -> None:
+    """Plan P3: context_overrides.preferred_value was previously ignored by
+    the evaluator; it must now take effect when the override's `when`
+    condition matches."""
+    param = _parameter(
+        direction="exact",
+        preferred_value="Net 30",
+        green_limit=None,
+        yellow_limit=None,
+        context_overrides=[{"when": {"deal_size": "strategic"}, "preferred_value": "Net 60"}],
+    )
+    # Without the matching context, the base preferred_value still applies.
+    assert zone_for_parameter(param, "Net 60", context={}) == "red"
+    # With the matching context, the overridden preferred_value is the green target.
+    assert zone_for_parameter(param, "Net 60", context={"deal_size": "strategic"}) == "green"
+
+
+def test_all_green_parameters_no_position_is_no_finding_not_deviation() -> None:
+    """P2-D: a clause with all-green parameters but no labelled position
+    must not become a default_zone deviation."""
+    param = _parameter(direction="lower_is_better", green_limit=12, yellow_limit=24)
+    rule = _rule(parameters=[param], default_zone="red")
+    result = evaluate_finding(rule, ExtractedClause(parameter_values={"cap_multiple_months": 6}))
+    assert result.zone == "none"
+
+
+def test_zero_parameters_extracted_still_falls_back_to_default_zone() -> None:
+    """A clause with nothing extracted at all (no parameters, no position,
+    no red line) is not "vacuously all-green" -- it keeps the fail-safe
+    default_zone deviation, since there is no positive evidence of
+    compliance to report instead."""
+    param = _parameter(direction="lower_is_better", green_limit=12, yellow_limit=24)
+    rule = _rule(parameters=[param], default_zone="red")
+    result = evaluate_finding(rule, ExtractedClause())
+    assert result.zone == "red"
+
+
+def test_one_yellow_parameter_among_greens_keeps_existing_behavior() -> None:
+    """P2-D's fix only applies when every evaluated parameter is green; a
+    yellow/red parameter keeps today's behavior (returned directly, not
+    reinterpreted as "no finding")."""
+    green_param = _parameter(
+        key="green_one", direction="lower_is_better", green_limit=12, yellow_limit=24
+    )
+    yellow_param = _parameter(
+        key="yellow_one", direction="lower_is_better", green_limit=12, yellow_limit=24
+    )
+    rule = _rule(parameters=[green_param, yellow_param], default_zone="red")
+    result = evaluate_finding(
+        rule,
+        ExtractedClause(parameter_values={"green_one": 6, "yellow_one": 18}),
+    )
+    assert result.zone == "yellow"
+
+
+# ---------------------------------------------------------------------------
+# Task 2.2 — negotiable, needs_human_judgment, fallback-rung conditions
+# ---------------------------------------------------------------------------
+
+
+def test_non_negotiable_rule_escalates_yellow_fallback_to_red() -> None:
+    """negotiable=False: a yellow fallback-rung deviation is still a
+    deviation, and a non-negotiable rule has no tolerable partial outcome."""
+    rule = _rule(default_zone="yellow")
+    rule.negotiable = False
+    position = _position("fallback", zone="yellow", rung=1)
+    result = evaluate_finding(rule, ExtractedClause(matched_position=position))
+    assert result.zone == "red"
+    assert result.non_negotiable is True
+
+
+def test_non_negotiable_rule_marks_already_red_default_zone_deviation() -> None:
+    """A default_zone deviation that is already red still gets
+    non_negotiable=True on the flag so callers know why it's red."""
+    rule = _rule(default_zone="red")
+    rule.negotiable = False
+    result = evaluate_finding(rule, ExtractedClause())
+    assert result.zone == "red"
+    assert result.non_negotiable is True
+
+
+def test_non_negotiable_rule_does_not_escalate_a_compliant_match() -> None:
+    """negotiable=False never touches a genuinely compliant result (zone
+    "none" from a preferred/acceptable-variant match, or an all-green
+    parameter result) -- there is nothing to escalate."""
+    rule = _rule(default_zone="red")
+    rule.negotiable = False
+    preferred = _position("preferred", zone="green")
+    result = evaluate_finding(rule, ExtractedClause(matched_position=preferred))
+    assert result.zone == "none"
+    assert result.non_negotiable is False
+
+
+def test_negotiable_true_does_not_escalate_yellow() -> None:
+    """A negotiable (or unset) rule keeps the ladder's own zone untouched."""
+    rule = _rule(default_zone="yellow")
+    rule.negotiable = True
+    position = _position("fallback", zone="yellow", rung=1)
+    result = evaluate_finding(rule, ExtractedClause(matched_position=position))
+    assert result.zone == "yellow"
+    assert result.non_negotiable is False
+
+
+def test_needs_human_judgment_floors_preferred_match_to_yellow() -> None:
+    """A rule marked needs_human_judgment must never resolve silently to
+    "no finding" -- even a preferred-position match gets floored to yellow
+    with the judgment_note attached."""
+    rule = _rule(default_zone="red")
+    rule.needs_human_judgment = True
+    rule.judgment_note = "Confirm the auditor's independence clause by hand."
+    preferred = _position("preferred", zone="green")
+    result = evaluate_finding(rule, ExtractedClause(matched_position=preferred))
+    assert result.zone == "yellow"
+    assert result.needs_judgment is True
+    assert "Confirm the auditor's independence clause by hand." in result.reason
+
+
+def test_needs_human_judgment_floors_all_green_parameters_to_yellow() -> None:
+    """Same floor applies to the P2-D "all green, no position" no-finding
+    case."""
+    param = _parameter(direction="lower_is_better", green_limit=12, yellow_limit=24)
+    rule = _rule(parameters=[param], default_zone="red")
+    rule.needs_human_judgment = True
+    rule.judgment_note = "Needs a human look even when the number is fine."
+    result = evaluate_finding(rule, ExtractedClause(parameter_values={"cap_multiple_months": 6}))
+    assert result.zone == "yellow"
+    assert result.needs_judgment is True
+
+
+def test_needs_human_judgment_does_not_touch_an_actual_deviation() -> None:
+    """needs_human_judgment only floors a "no finding" result -- it must not
+    alter a result that is already a real deviation."""
+    rule = _rule(default_zone="yellow")
+    rule.needs_human_judgment = True
+    rule.judgment_note = "note"
+    result = evaluate_finding(rule, ExtractedClause())
+    assert result.zone == "yellow"
+    assert result.needs_judgment is False
+
+
+def test_needs_human_judgment_false_does_not_floor_no_finding() -> None:
+    rule = _rule(default_zone="red")
+    rule.needs_human_judgment = False
+    preferred = _position("preferred", zone="green")
+    result = evaluate_finding(rule, ExtractedClause(matched_position=preferred))
+    assert result.zone == "none"
+    assert result.needs_judgment is False
+
+
+def test_fallback_rung_with_unmatched_conditions_escalates_to_worse_of_rung_and_default() -> None:
+    """A fallback rung whose own conditions do not match the deal context
+    is not an offerable match on this deal; it escalates to the worse of
+    the rung's zone and the rule's default_zone rather than being accepted
+    as-is."""
+    rule = _rule(default_zone="red")
+    position = _position("fallback", zone="yellow", rung=1)
+    position.conditions = {"governing_law": ["new_york"]}
+    result = evaluate_finding(
+        rule,
+        ExtractedClause(matched_position=position),
+        context={"governing_law": "california"},
+    )
+    assert result.zone == "red"
+    assert "rung not permitted" in result.reason
+
+
+def test_fallback_rung_conditions_matching_context_keeps_rung_zone() -> None:
+    rule = _rule(default_zone="red")
+    position = _position("fallback", zone="yellow", rung=1)
+    position.conditions = {"governing_law": ["california"]}
+    result = evaluate_finding(
+        rule,
+        ExtractedClause(matched_position=position),
+        context={"governing_law": "california"},
+    )
+    assert result.zone == "yellow"
+    assert "rung not permitted" not in result.reason
+
+
+def test_fallback_rung_with_no_conditions_is_unaffected() -> None:
+    rule = _rule(default_zone="red")
+    position = _position("fallback", zone="yellow", rung=1)
+    result = evaluate_finding(
+        rule, ExtractedClause(matched_position=position), context={"governing_law": "california"}
+    )
+    assert result.zone == "yellow"

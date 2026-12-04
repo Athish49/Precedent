@@ -298,6 +298,16 @@ class RuleParameter(Base):
     allowed_values: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     extraction_hint: Mapped[str | None] = mapped_column(Text, nullable=True)
     context_overrides: Mapped[dict | list | None] = mapped_column(JSONB, nullable=True)
+    # Binds this parameter to a Document Processing `contract_field.field_key`
+    # (S2 task 5.2) so a high-confidence extracted field can supply the value
+    # without an LLM call. No FK: `field_key` names a loosely-coupled
+    # identifier into a Document-Processing-owned namespace that has no
+    # formal registry table to reference, and the two streams publish on
+    # independent schedules -- a hard FK would make a Playbook-side rename
+    # fail if Document Processing hasn't caught up yet, for no real
+    # integrity benefit (an unmatched key is already handled as "no field
+    # available, ask the model" at evaluation time).
+    field_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -388,6 +398,15 @@ class RuleDependency(Base):
     related_rule_key: Mapped[str] = mapped_column(Text, nullable=False)
     relation: Mapped[str] = mapped_column(Text, nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Task 6.3 / X4: condition on this rule's own assessment that activates
+    # the dependency, e.g. {"zone_in": ["green", "yellow"]}. Null -> a
+    # consumer treats any addressed, non-red zone as "conceded".
+    trigger: Mapped[dict | list | None] = mapped_column(JSONB, nullable=True)
+    # Task 6.3 / X4: what must hold of `related_rule_key`'s own assessment
+    # for this relation to be satisfied/violated; shape depends on
+    # `relation` (see migration 024's docstring). Null -> not yet
+    # machine-evaluable, a consumer should skip it.
+    requirement: Mapped[dict | list | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

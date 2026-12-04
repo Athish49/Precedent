@@ -609,6 +609,7 @@ async def create_parameter(session: AsyncSession, rule_id: uuid.UUID, body: Any)
         allowed_values=body.allowed_values,
         extraction_hint=body.extraction_hint,
         context_overrides=body.context_overrides,
+        field_key=body.field_key,
     )
     await _log_change(
         session,
@@ -871,6 +872,8 @@ async def create_dependency(session: AsyncSession, rule_id: uuid.UUID, body: Any
         related_rule_key=body.related_rule_key,
         relation=body.relation,
         note=body.note,
+        trigger=body.trigger,
+        requirement=body.requirement,
     )
     await _log_change(
         session,

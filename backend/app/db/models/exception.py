@@ -30,6 +30,7 @@ class PlaybookException(Base):
     __table_args__ = (
         Index("ix_playbook_exception_contract_id", "contract_id"),
         Index("ix_playbook_exception_rule_key", "rule_key"),
+        Index("ix_playbook_exception_flag_id", "flag_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -43,26 +44,45 @@ class PlaybookException(Base):
         ForeignKey("review_run.id", name="fk_playbook_exception_review_run"),
         nullable=True,
     )
-    rule_id: Mapped[uuid.UUID] = mapped_column(
+    # Nullable (task 4.6): a request row created directly from the gate for
+    # an ungoverned flag has no resolved ``PlaybookRule`` row to point at.
+    rule_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("playbook_rule.id", name="fk_playbook_exception_rule"),
-        nullable=False,
+        nullable=True,
     )
-    rule_key: Mapped[str] = mapped_column(Text, nullable=False)
+    rule_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     position_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("rule_position.id", name="fk_playbook_exception_position"),
         nullable=True,
     )
+    # task 4.6: the flag this request/exception was raised for.
+    flag_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("flag.id", name="fk_playbook_exception_flag", ondelete="SET NULL"),
+        nullable=True,
+    )
     zone: Mapped[str] = mapped_column(Text, nullable=False)
-    agreed_text: Mapped[str] = mapped_column(Text, nullable=False)
+    # Nullable (task 4.6): a gate-created ``requested`` row has nothing
+    # agreed yet -- "agreed_text" only exists once someone actually accepts
+    # a rung (``operations._create_exception_for_acceptance``).
+    agreed_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     parameter_values: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    approver_role_id: Mapped[uuid.UUID] = mapped_column(
+    # Nullable (task 4.6): no approver could be resolved -> status
+    # "unassigned" instead of a fabricated role id.
+    approver_role_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("approver_role.id", name="fk_playbook_exception_approver_role"),
-        nullable=False,
+        nullable=True,
     )
-    approved_by: Mapped[str] = mapped_column(Text, nullable=False)
+    # Nullable (task 4.6): unset until someone actually approves/rejects
+    # this row -- no more "pending" placeholder string.
+    approved_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    requested_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    required_info: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
     give_get_obtained: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[date | None] = mapped_column(Date, nullable=True)

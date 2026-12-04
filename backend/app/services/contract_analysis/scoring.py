@@ -48,10 +48,10 @@ module's own severity arithmetic.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from app.services.contract_analysis.models import AnalysisFlag
+from app.services.contract_analysis.models import AnalysisFlag, normalize_zone
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -81,6 +81,11 @@ _ZONE_ORDER: dict[str, int] = {
 }
 
 _DEFAULT_RISK_WEIGHT = 1.0
+
+# Authored risk_weight is meant to range 1-10; a playbook rule with an
+# unbounded or zero weight must not zero out (or blow up) its contribution.
+_MIN_RISK_WEIGHT = 1.0
+_MAX_RISK_WEIGHT = 10.0
 
 # Version string baked into risk_score rows so the gate (or any report) can
 # tell at a glance whether a row predates the 0-1 normalisation (task 4.5;
@@ -125,6 +130,12 @@ class ContractScore:
     contract_id: uuid.UUID
     clause_id: uuid.UUID | None = None
     max_zone: str | None = None
+    # Additive (task 1.2): zone-level breakdown on top of the unchanged v2
+    # formula above, so callers can report "2 red, 1 yellow" or per-zone
+    # point totals without re-deriving them from the flag list.
+    red_count: int = 0
+    yellow_count: int = 0
+    points_by_zone: dict[str, float] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -140,16 +151,79 @@ def max_zone_for_flags(flags: Any) -> str | None:
     ``app.schemas.analysis.FlagDTO`` (the persisted-flag read shape the gate
     works from) both qualify, so both this module and ``workflows/gate.py``
     can call it with their own flag type.
+
+    ``None`` (no zone assigned) is skipped. Any other value that isn't one
+    of ``green``/``yellow``/``red`` (a typo, an LLM hallucination, a future
+    value like ``"amber"``) is treated as ``red`` via
+    ``models.normalize_zone`` — the fail-closed case must never rank as the
+    *lowest* severity, which would let a contract no one actually assessed
+    auto-apply.
     """
     worst: str | None = None
     worst_rank = 0
     for flag in flags:
         zone = getattr(flag, "zone", None)
-        rank = _ZONE_ORDER.get(zone, 0)
+        if zone is None:
+            continue
+        normalized = normalize_zone(zone, default="red")
+        rank = _ZONE_ORDER.get(normalized, 0)
         if rank > worst_rank:
             worst_rank = rank
-            worst = zone
+            worst = normalized
     return worst
+
+
+def _normalize_severity(severity: str | None) -> str:
+    """Fail-safe severity: anything outside low/medium/high counts as high.
+
+    Mirrors ``normalize_zone``'s fail-closed stance — an unrecognized
+    severity string must not silently score as the *cheapest* case.
+    """
+    if severity in _SEVERITY_ORDER:
+        return severity
+    return "high"
+
+
+def _clamp_risk_weight(weight: float | None) -> float:
+    """Clamp an authored ``risk_weight`` to its intended range [1, 10].
+
+    ``ResolvedRule.risk_weight`` is stored as an unbounded float; a rule
+    saved with 0 (or an out-of-range value) must not zero out — or
+    disproportionately dominate — the score.
+    """
+    value = weight if weight is not None else _DEFAULT_RISK_WEIGHT
+    return max(_MIN_RISK_WEIGHT, min(_MAX_RISK_WEIGHT, value))
+
+
+def _dedup_key(flag: Any) -> tuple[Any, ...]:
+    """Identify "the same finding" reported more than once.
+
+    A governed flag (has ``rule_key``) is the same finding if it's the same
+    clause, rule and (if any) red line — e.g. one regex match plus an
+    overlapping Layer 2 extraction for the same rule. An ungoverned flag (no
+    ``rule_key``) has no red line/rule to key on, so it dedupes by clause
+    and flag type instead (two "vague" flags on the same clause are the
+    same finding; a "vague" and a "high_risk" flag on the same clause are
+    not).
+    """
+    if flag.rule_key:
+        return ("rule", flag.clause_id, flag.rule_key, flag.red_line_id)
+    return ("ungoverned", flag.clause_id, flag.flag_type)
+
+
+def _dedup_flags(flags: list[AnalysisFlag]) -> list[AnalysisFlag]:
+    """Collapse duplicate findings, keeping the highest-severity copy."""
+    best: dict[tuple[Any, ...], AnalysisFlag] = {}
+    for flag in flags:
+        key = _dedup_key(flag)
+        kept = best.get(key)
+        if (
+            kept is None
+            or _SEVERITY_ORDER[_normalize_severity(flag.severity)]
+            > _SEVERITY_ORDER[_normalize_severity(kept.severity)]
+        ):
+            best[key] = flag
+    return list(best.values())
 
 
 # ---------------------------------------------------------------------------
@@ -200,22 +274,43 @@ def score_flags(
         if key:
             rules_by_key[key] = rule
 
+    # Collapse the same finding reported twice (e.g. a Layer 1 regex match
+    # plus an overlapping Layer 2 extraction for the same clause/rule) before
+    # it contributes points twice.
+    deduped = _dedup_flags(flags)
+
     total = 0.0
     max_order = 0
     max_severity: str | None = None
+    red_count = 0
+    yellow_count = 0
+    points_by_zone: dict[str, float] = {}
 
-    for flag in flags:
-        base = _SEVERITY_BASE.get(flag.severity, _SEVERITY_BASE["low"])
+    for flag in deduped:
+        severity = _normalize_severity(flag.severity)
+        base = _SEVERITY_BASE[severity]
         rule = rules_by_key.get(flag.rule_key) if flag.rule_key else None
-        weight = rule.risk_weight if rule is not None else _DEFAULT_RISK_WEIGHT
-        total += base * weight
+        weight = _clamp_risk_weight(rule.risk_weight if rule is not None else _DEFAULT_RISK_WEIGHT)
+        points = base * weight
+        total += points
 
-        order = _SEVERITY_ORDER.get(flag.severity, 0)
+        order = _SEVERITY_ORDER[severity]
         if order > max_order:
             max_order = order
-            max_severity = flag.severity
+            max_severity = severity
 
-    weight_sum = sum((getattr(rule, "risk_weight", 0.0) or 0.0) for rule in (resolved_rules or ()))
+        zone = getattr(flag, "zone", None)
+        if zone is not None:
+            normalized_zone = normalize_zone(zone, default="red")
+            points_by_zone[normalized_zone] = points_by_zone.get(normalized_zone, 0.0) + points
+            if normalized_zone == "red":
+                red_count += 1
+            elif normalized_zone == "yellow":
+                yellow_count += 1
+
+    weight_sum = sum(
+        _clamp_risk_weight(getattr(rule, "risk_weight", None)) for rule in (resolved_rules or ())
+    )
     denominator = 9.0 * weight_sum
     if denominator > 0:
         score = min(total / denominator, 1.0)
@@ -230,5 +325,11 @@ def score_flags(
         max_clause_severity=max_severity,
         weights_version=WEIGHTS_VERSION,
         contract_id=contract_id,
+        # Worst zone is reported over every flag, not just the deduped set:
+        # de-duplication picks a representative finding for scoring, but it
+        # must never hide a worse zone that happened to lose the tie-break.
         max_zone=max_zone_for_flags(flags),
+        red_count=red_count,
+        yellow_count=yellow_count,
+        points_by_zone=points_by_zone,
     )

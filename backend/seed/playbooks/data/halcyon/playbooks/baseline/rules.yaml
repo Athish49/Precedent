@@ -498,6 +498,8 @@ rules:
       - related_rule_key: dispute_resolution.forum
         relation: requires
         note: The escalation ladder must be exhausted, subject to its carve-outs, before either party may invoke the forum clause's formal proceedings.
+        trigger: {zone_in: [green, yellow]}
+        requirement: {zone_not_in: [red], addressed: true}
     test_cases:
       - name: Thirty-day escalation with both carve-outs
         expected_outcome: compliant
