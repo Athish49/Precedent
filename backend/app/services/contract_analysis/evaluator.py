@@ -103,6 +103,7 @@ only echoes a position's *label* and a red line's *key*, not any id — so
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -113,6 +114,7 @@ from app.schemas.playbook import (
     RuleParameterResponse,
     RulePositionResponse,
 )
+from app.services.contract_analysis.models import normalize_zone, worse_zone
 from app.services.playbook.routing import matches
 
 # ---------------------------------------------------------------------------
@@ -161,6 +163,10 @@ class EvaluationResult:
     ``red_line``/``position`` carry the full matched object (when the
     caller supplied one with an ``id`` to resolve), for callers that want
     more than the bare id.
+
+    ``non_negotiable`` and ``needs_judgment`` are rule-level overrides
+    applied after the ladder decides the base zone (task 2.2 / N5) -- see
+    ``_apply_rule_level_flags``.
     """
 
     zone: str
@@ -171,6 +177,8 @@ class EvaluationResult:
     parameter_value: Any = None
     red_line: RedLineResponse | None = None
     position: RulePositionResponse | None = None
+    non_negotiable: bool = False
+    needs_judgment: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -302,9 +310,7 @@ def _extraction_is_empty(extracted: ExtractedClause) -> bool:
     )
 
 
-def _derive_parameter_red_line_matches(
-    rule: ResolvedRule, extracted: ExtractedClause
-) -> list[Any]:
+def _derive_parameter_red_line_matches(rule: ResolvedRule, extracted: ExtractedClause) -> list[Any]:
     """Red lines from *rule* whose ``condition_type`` is ``"parameter"`` and
     whose ``condition`` matches *extracted*'s parameter values.
 
@@ -330,9 +336,7 @@ def _derive_parameter_red_line_matches(
       cases for rules carrying an ``is_absent`` red line expect a yellow
       deviation, not that red line).
     """
-    declared_keys = {
-        getattr(p, "key", None) for p in (getattr(rule, "parameters", None) or [])
-    }
+    declared_keys = {getattr(p, "key", None) for p in (getattr(rule, "parameters", None) or [])}
     empty = _extraction_is_empty(extracted)
     matches: list[Any] = []
     for red_line in getattr(rule, "red_lines", None) or []:
@@ -362,7 +366,7 @@ def _derive_parameter_red_line_matches(
 
 def _effective_limits(
     parameter: RuleParameterResponse, context: dict[str, Any]
-) -> tuple[Any, Any, Any]:
+) -> tuple[Any, Any, Any, Any]:
     """Apply any ``context_overrides`` entry whose ``when`` matches *context*.
 
     ``context_overrides`` is a list of ``{when, preferred_value?, green_limit?,
@@ -371,10 +375,17 @@ def _effective_limits(
     applied in list order, each one overwriting only the fields it sets, so
     a later matching override wins over an earlier one on any field they
     both touch.
+
+    Returns ``(green_limit, yellow_limit, allowed_values, preferred_value)``.
+    ``preferred_value`` was previously read straight off the base parameter
+    and never overridden (P3: "context_overrides.preferred_value is ignored
+    by the evaluator today") -- it now participates in the same
+    first-matching-field-wins override loop as the other limits.
     """
     green_limit = getattr(parameter, "green_limit", None)
     yellow_limit = getattr(parameter, "yellow_limit", None)
     allowed_values = getattr(parameter, "allowed_values", None)
+    preferred_value = getattr(parameter, "preferred_value", None)
 
     overrides = getattr(parameter, "context_overrides", None) or []
     if isinstance(overrides, dict):
@@ -391,8 +402,39 @@ def _effective_limits(
             yellow_limit = override["yellow_limit"]
         if override.get("allowed_values") is not None:
             allowed_values = override["allowed_values"]
+        if override.get("preferred_value") is not None:
+            preferred_value = override["preferred_value"]
 
-    return green_limit, yellow_limit, allowed_values
+    return green_limit, yellow_limit, allowed_values, preferred_value
+
+
+def _normalize_for_compare(value: Any) -> Any:
+    """Strip + casefold string values before an ``exact``/``set_membership``
+    comparison (P2-G), so ``"  Net-30"`` and ``"net-30"`` are the same value.
+    Non-strings pass through unchanged.
+    """
+    if isinstance(value, str):
+        return value.strip().casefold()
+    return value
+
+
+def _safe_le(value: Any, limit: Any) -> bool:
+    """``value <= limit``, or ``False`` if the types can't be compared (P2-F):
+    an incomparable value never satisfies a rung, so the caller's existing
+    "no rung matched -> red" fallback applies instead of raising."""
+    try:
+        return value <= limit
+    except TypeError:
+        return False
+
+
+def _safe_ge(value: Any, limit: Any) -> bool:
+    """``value >= limit``, with the same fail-safe-on-TypeError behavior as
+    ``_safe_le`` (P2-F)."""
+    try:
+        return value >= limit
+    except TypeError:
+        return False
 
 
 def zone_for_parameter(
@@ -429,24 +471,27 @@ def zone_for_parameter(
         return "red"
 
     context = context or {}
-    green_limit, yellow_limit, _allowed_values = _effective_limits(parameter, context)
+    green_limit, yellow_limit, _allowed_values, preferred_value = _effective_limits(
+        parameter, context
+    )
     direction = getattr(parameter, "direction", None)
 
     if direction == "lower_is_better":
-        if green_limit is not None and value <= green_limit:
+        if green_limit is not None and _safe_le(value, green_limit):
             return "green"
-        if yellow_limit is not None and value <= yellow_limit:
+        if yellow_limit is not None and _safe_le(value, yellow_limit):
             return "yellow"
         return "red"
 
     if direction == "higher_is_better":
-        if green_limit is not None and value >= green_limit:
+        if green_limit is not None and _safe_ge(value, green_limit):
             return "green"
-        if yellow_limit is not None and value >= yellow_limit:
+        if yellow_limit is not None and _safe_ge(value, yellow_limit):
             return "yellow"
         return "red"
 
     if direction == "set_membership":
+        normalized_value = _normalize_for_compare(value)
         green_set = (
             green_limit
             if isinstance(green_limit, (list, tuple, set))
@@ -457,18 +502,20 @@ def zone_for_parameter(
             if isinstance(yellow_limit, (list, tuple, set))
             else ([yellow_limit] if yellow_limit is not None else [])
         )
-        if value in green_set:
+        green_set = {_normalize_for_compare(item) for item in green_set}
+        yellow_set = {_normalize_for_compare(item) for item in yellow_set}
+        if normalized_value in green_set:
             return "green"
-        if value in yellow_set:
+        if normalized_value in yellow_set:
             return "yellow"
         return "red"
 
     if direction == "exact":
-        preferred_value = getattr(parameter, "preferred_value", None)
+        normalized_value = _normalize_for_compare(value)
         green_target = green_limit if green_limit is not None else preferred_value
-        if green_target is not None and value == green_target:
+        if green_target is not None and normalized_value == _normalize_for_compare(green_target):
             return "green"
-        if yellow_limit is not None and value == yellow_limit:
+        if yellow_limit is not None and normalized_value == _normalize_for_compare(yellow_limit):
             return "yellow"
         return "red"
 
@@ -485,6 +532,48 @@ def zone_for_parameter(
 # than "green" so that an actual finding is never treated as better than no
 # finding at all; this ranking never otherwise decides a zone on its own.
 _ZONE_RANK = {"none": -1, "green": 0, "yellow": 1, "red": 2}
+
+
+def _apply_rule_level_flags(rule: ResolvedRule, result: EvaluationResult) -> EvaluationResult:
+    """Apply rule-level overrides that don't depend on which ladder step
+    decided the base zone (task 2.2 / N5): ``negotiable`` and
+    ``needs_human_judgment``.
+
+    - ``negotiable is False``: any actual deviation (zone ``yellow`` or
+      ``red``) escalates to red regardless of what the ladder or
+      ``default_zone`` said, because a non-negotiable rule has no partial
+      outcome -- there is no such thing as a tolerable yellow deviation
+      from a term we will not move off. The flag is marked
+      ``non_negotiable=True`` either way (even when the zone was already
+      red) so callers know *why* it's red. A compliant result (``none`` or
+      ``green``) is left alone: there is nothing to escalate.
+    - ``needs_human_judgment``: a rule marked this way must never resolve
+      silently to "no finding" (zone ``none``) -- a human was always meant
+      to see this clause. It floors to yellow instead, carrying the rule's
+      ``judgment_note`` as the reason and ``needs_judgment=True``, so a
+      flag is raised even though nothing else about the clause failed.
+      This runs *after* the non-negotiable escalation above, since it only
+      ever applies to an otherwise-compliant ("none") result, never to an
+      already-escalated deviation.
+    """
+    if getattr(rule, "negotiable", None) is False and result.zone in ("yellow", "red"):
+        reason = (
+            result.reason
+            if result.zone == "red"
+            else f"{result.reason}; escalated to red because this rule is non-negotiable"
+        )
+        result = dataclasses.replace(result, zone="red", reason=reason, non_negotiable=True)
+
+    if getattr(rule, "needs_human_judgment", None) and result.zone == "none":
+        judgment_note = getattr(rule, "judgment_note", None)
+        reason = (
+            f"Requires human judgment: {judgment_note}"
+            if judgment_note
+            else "This rule requires human judgment; no automatic finding was made"
+        )
+        result = dataclasses.replace(result, zone="yellow", reason=reason, needs_judgment=True)
+
+    return result
 
 
 def evaluate_finding(
@@ -528,14 +617,23 @@ def evaluate_finding(
             matched_position=extracted.matched_position,
         )
 
-    # Step 1: a red line matches -> red.
+    # Step 1: a red line matches -> red. Prefer a "block"-action red line
+    # over any other matched one (P2-C): previously the first matched red
+    # line always won, which could hide a later `block` match from the gate
+    # when several red lines fired on the same clause.
     if extracted.matched_red_lines:
-        red_line = extracted.matched_red_lines[0]
-        return EvaluationResult(
-            zone="red",
-            reason=f"Matched red line '{red_line.key}': {red_line.description}",
-            red_line_id=getattr(red_line, "id", None),
-            red_line=red_line,
+        red_line = next(
+            (rl for rl in extracted.matched_red_lines if getattr(rl, "action", None) == "block"),
+            extracted.matched_red_lines[0],
+        )
+        return _apply_rule_level_flags(
+            rule,
+            EvaluationResult(
+                zone="red",
+                reason=f"Matched red line '{red_line.key}': {red_line.description}",
+                red_line_id=getattr(red_line, "id", None),
+                red_line=red_line,
+            ),
         )
 
     # Step 2: a parameter beyond yellow_limit -> red; beyond green_limit -> yellow.
@@ -548,10 +646,12 @@ def evaluate_finding(
     # being silently discarded.
     worst_yellow: EvaluationResult | None = None
     param_result: EvaluationResult | None = None
+    evaluated_param_count = 0
     for parameter in rule.parameters:
         key = getattr(parameter, "key", None)
         if key is None or key not in extracted.parameter_values:
             continue
+        evaluated_param_count += 1
         value = extracted.parameter_values[key]
         zone = zone_for_parameter(parameter, value, context)
         if zone == "red":
@@ -594,11 +694,32 @@ def evaluate_finding(
             # "green" or "yellow" per playbook_plan.md section 3.5); fall
             # back to the "fallback rungs are yellow" convention when a
             # lightweight caller's position object has no `zone` attribute.
+            # An unrecognised zone value (e.g. "amber") coerces to red
+            # (P1-C): the code, not whatever wrote the rung, owns zones.
             rung = getattr(position, "rung", None)
-            zone = getattr(position, "zone", None) or "yellow"
+            raw_zone = getattr(position, "zone", None)
+            zone = (
+                "yellow"
+                if raw_zone is None
+                else (normalize_zone(raw_zone, default="red") or "yellow")
+            )
+            reason = f"Matches fallback position '{label}' (rung {rung})"
+            # Task 2.2 / N5: a matched rung whose own `conditions` do not
+            # match the deal context is not actually offerable on this deal
+            # (e.g. a rung reserved for a different jurisdiction) -- it
+            # cannot be treated as a valid match, but it also is not "no
+            # finding": the clause still deviates from the preferred
+            # position, so this escalates to the worse of the rung's zone
+            # and the rule's default_zone rather than quietly accepting a
+            # rung that was never permitted here.
+            conditions = getattr(position, "conditions", None)
+            if conditions and not matches(conditions, context):
+                default_zone = normalize_zone(getattr(rule, "default_zone", None), default="red")
+                zone = worse_zone(zone, default_zone) or "red"
+                reason = f"{reason}; rung not permitted for this deal context {conditions!r}"
             position_result = EvaluationResult(
                 zone=zone,
-                reason=f"Matches fallback position '{label}' (rung {rung})",
+                reason=reason,
                 position_id=position_id,
                 position=position,
             )
@@ -618,23 +739,50 @@ def evaluate_finding(
         else:
             combined_zone = position_result.zone
             reason = f"{position_result.reason}; {param_result.reason}"
-        return EvaluationResult(
-            zone=combined_zone,
-            reason=reason,
-            position_id=position_result.position_id,
-            position=position_result.position,
-            parameter_key=param_result.parameter_key,
-            parameter_value=param_result.parameter_value,
+        return _apply_rule_level_flags(
+            rule,
+            EvaluationResult(
+                zone=combined_zone,
+                reason=reason,
+                position_id=position_result.position_id,
+                position=position_result.position,
+                parameter_key=param_result.parameter_key,
+                parameter_value=param_result.parameter_value,
+            ),
         )
 
     if param_result is not None:
-        return param_result
+        return _apply_rule_level_flags(rule, param_result)
 
     if position_result is not None:
-        return position_result
+        return _apply_rule_level_flags(rule, position_result)
 
-    # Step 5: otherwise, a deviation in the rule's default_zone.
-    return EvaluationResult(
-        zone=getattr(rule, "default_zone", None) or "red",
-        reason="No matching position or red line; deviation from the playbook",
+    # P2-D: at least one parameter was extracted and every one of them came
+    # back green, no red line fired, and no position matched at all -- the
+    # numeric evidence already shows compliance, so this is not a deviation
+    # in search of a default_zone, it's "no finding". Only applies when a
+    # parameter was actually evaluated: a clause with literally nothing
+    # extracted (no parameters, no position, no red line) still falls
+    # through to the default_zone deviation below, per the fail-safe-to-the-
+    # more-severe-zone working agreement -- "all green" is vacuously true
+    # for zero parameters and treating that as compliant would be fail-open.
+    if evaluated_param_count > 0:
+        return _apply_rule_level_flags(
+            rule,
+            EvaluationResult(
+                zone="none",
+                reason="All extracted parameters are within the green limit; no finding",
+            ),
+        )
+
+    # Step 5: otherwise, a deviation in the rule's default_zone. An
+    # unrecognised default_zone value coerces to red (P1-C), same as a
+    # missing one.
+    zone = normalize_zone(getattr(rule, "default_zone", None), default="red") or "red"
+    return _apply_rule_level_flags(
+        rule,
+        EvaluationResult(
+            zone=zone,
+            reason="No matching position or red line; deviation from the playbook",
+        ),
     )

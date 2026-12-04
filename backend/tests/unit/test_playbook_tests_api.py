@@ -56,6 +56,8 @@ def _passing_rule() -> MagicMock:
     rule.positions = []
     rule.parameters = []
     rule.red_lines = []
+    rule.negotiable = None
+    rule.needs_human_judgment = None
 
     missing_case = MagicMock(spec=RuleTestCase)
     missing_case.name = "No safeguards clause"
@@ -91,6 +93,8 @@ def _model_required_rule() -> MagicMock:
     rule.positions = [preferred]
     rule.parameters = []
     rule.red_lines = []
+    rule.negotiable = None
+    rule.needs_human_judgment = None
 
     case = MagicMock(spec=RuleTestCase)
     case.name = "12-month cap"

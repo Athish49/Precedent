@@ -165,6 +165,12 @@ def _make_errored_result(custom_id: str) -> BetaMessageBatchIndividualResponse:
     )
 
 
+def _make_result_of_type(custom_id: str, result_type: str) -> BetaMessageBatchIndividualResponse:
+    """Build a result with an arbitrary top-level ``result.type`` (e.g.
+    ``expired``/``canceled``) — these carry no ``message`` at all."""
+    return _decode_batch_line({"custom_id": custom_id, "result": {"type": result_type}})
+
+
 class TestGatewayCallBatch:
     def _make_mock_client(
         self, batch_results: list[Any], poll_status: str = "ended"
@@ -373,3 +379,134 @@ class TestGatewayCallBatch:
         assert mock_batches.retrieve.call_count == 2
         # sleep should have been called for each non-ended poll.
         assert mock_time.sleep.call_count == 2
+
+    def test_temperature_passed_for_classification_task(self) -> None:
+        parsed = _RiskResult(clause_type="temp", risk_level=0)
+        batch_results = [_make_batch_result("t", parsed)]
+        mock_client = self._make_mock_client(batch_results)
+
+        with patch.object(gw_module, "_build_client", return_value=mock_client):
+            gw_module.call_batch(
+                "clause_analysis",
+                [{"id": "t", "messages": [{"role": "user", "content": "Hi"}]}],
+                _RiskResult,
+            )
+
+        params = mock_client.beta.messages.batches.create.call_args.kwargs["requests"][0][
+            "params"
+        ]
+        assert params["temperature"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# gateway.call_batch_results — per-item errors, never raises for one bad item
+# ---------------------------------------------------------------------------
+
+
+class TestGatewayCallBatchResults:
+    def _make_mock_client(
+        self, batch_results: list[Any], poll_status: str = "ended"
+    ) -> MagicMock:
+        batch_obj = MagicMock()
+        batch_obj.id = "msgbatch_test123"
+        batch_obj.processing_status = poll_status
+
+        mock_batches = MagicMock()
+        mock_batches.create.return_value = batch_obj
+        mock_batches.retrieve.return_value = batch_obj
+        mock_batches.results.return_value = iter(batch_results)
+
+        mock_client = MagicMock()
+        mock_client.beta.messages.batches = mock_batches
+        return mock_client
+
+    def test_one_bad_item_does_not_lose_the_others(self) -> None:
+        good = _RiskResult(clause_type="nda", risk_level=1)
+        batch_results = [
+            _make_batch_result("good", good),
+            _make_errored_result("bad"),
+        ]
+        mock_client = self._make_mock_client(batch_results)
+
+        with patch.object(gw_module, "_build_client", return_value=mock_client):
+            results = gw_module.call_batch_results(
+                "clause_analysis",
+                [
+                    {"id": "good", "messages": [{"role": "user", "content": "A"}]},
+                    {"id": "bad", "messages": [{"role": "user", "content": "B"}]},
+                ],
+                _RiskResult,
+            )
+
+        assert results["good"].ok is True
+        assert results["good"].value == good
+        assert results["bad"].ok is False
+        assert "bad" in results["bad"].error
+
+    def test_expired_item_is_a_per_item_error(self) -> None:
+        batch_results = [_make_result_of_type("exp", "expired")]
+        mock_client = self._make_mock_client(batch_results)
+
+        with patch.object(gw_module, "_build_client", return_value=mock_client):
+            results = gw_module.call_batch_results(
+                "clause_analysis",
+                [{"id": "exp", "messages": [{"role": "user", "content": "Hi"}]}],
+                _RiskResult,
+            )
+
+        assert results["exp"].ok is False
+        assert "expired" in results["exp"].error
+
+    def test_canceled_item_is_a_per_item_error(self) -> None:
+        batch_results = [_make_result_of_type("can", "canceled")]
+        mock_client = self._make_mock_client(batch_results)
+
+        with patch.object(gw_module, "_build_client", return_value=mock_client):
+            results = gw_module.call_batch_results(
+                "clause_analysis",
+                [{"id": "can", "messages": [{"role": "user", "content": "Hi"}]}],
+                _RiskResult,
+            )
+
+        assert results["can"].ok is False
+        assert "canceled" in results["can"].error
+
+    def test_deadline_reached_raises(self) -> None:
+        """If the batch never reaches 'ended' within the deadline, raise —
+        this is a whole-batch failure, not a per-item one."""
+        stuck_batch = MagicMock()
+        stuck_batch.id = "msgbatch_stuck"
+        stuck_batch.processing_status = "in_progress"
+
+        mock_batches = MagicMock()
+        mock_batches.create.return_value = stuck_batch
+        mock_batches.retrieve.return_value = stuck_batch
+
+        mock_client = MagicMock()
+        mock_client.beta.messages.batches = mock_batches
+
+        with (
+            patch.object(gw_module, "_build_client", return_value=mock_client),
+            patch("app.core.llm.gateway.time"),
+        ):
+            with pytest.raises(LLMError, match="did not reach 'ended'"):
+                gw_module.call_batch_results(
+                    "clause_analysis",
+                    [{"id": "x", "messages": [{"role": "user", "content": "Hi"}]}],
+                    _RiskResult,
+                    poll_interval=1.0,
+                    poll_deadline_seconds=2.0,
+                )
+
+    def test_call_batch_wrapper_still_raises_on_bad_item(self) -> None:
+        """call_batch (the old name) keeps all-or-nothing raising behavior."""
+        batch_results = [_make_errored_result("bad-item")]
+        mock_client = self._make_mock_client(batch_results)
+
+        with patch.object(gw_module, "_build_client", return_value=mock_client):
+            with pytest.raises(LLMError, match="bad-item"):
+                gw_module.call_batch(
+                    "clause_analysis",
+                    [{"id": "bad-item", "messages": [{"role": "user", "content": "Hi"}]}],
+                    _RiskResult,
+                )

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import {
   useContractText,
@@ -214,6 +214,25 @@ function CanvasContent({ canonicalText, clauses, navEntries, navOpen, onNavToggl
   const selectedRange = workspace.selected;
   const hoveredRange = workspace.hovered;
 
+  // Other tabs (Analysis, Obligations, …) call `setSelected` with a
+  // char range belonging to a flag/obligation id, not a clause id, so the
+  // `[data-clause-id]` lookup the TOC click uses doesn't apply directly.
+  // Resolve the range to its containing clause here and scroll to it,
+  // so citing a flag elsewhere actually brings its text into view.
+  useEffect(() => {
+    if (selectedRange?.charStart === undefined) return;
+    const charEnd = selectedRange.charEnd ?? selectedRange.charStart + 1;
+    const match = clauses.find(
+      (c) => c.char_start < charEnd && c.char_end > selectedRange.charStart!
+    );
+    if (!match) return;
+    const el = document.querySelector(`[data-clause-id="${match.id}"]`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // Only re-run when the target range changes, not on every clause-list
+    // identity change (clauses is stable per contract load anyway).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRange?.charStart, selectedRange?.charEnd]);
+
   function isClauseSelected(clause: Clause): boolean {
     if (!selectedRange?.charStart && !selectedRange?.charEnd) {
       return selectedRange?.id === clause.id;
@@ -303,9 +322,11 @@ function CanvasContent({ canonicalText, clauses, navEntries, navOpen, onNavToggl
                   !selected && !hovered && 'hover:bg-muted/30'
                 )}
               >
-                <span className="mr-1 text-[10px] font-medium uppercase tracking-widest text-muted-foreground">
-                  {seg.clause.clause_type}
-                </span>
+                {seg.clause.clause_type.toLowerCase() !== 'other' && (
+                  <span className="mr-1 text-[10px] font-medium uppercase tracking-widest text-muted-foreground">
+                    {seg.clause.clause_type}
+                  </span>
+                )}
                 <span className="whitespace-pre-wrap text-foreground">{seg.text}</span>
               </span>
             );

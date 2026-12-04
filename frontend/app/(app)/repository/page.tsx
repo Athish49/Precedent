@@ -2,7 +2,19 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { SearchIcon, SparklesIcon, ChevronDownIcon, ExternalLinkIcon, PlayIcon, GitBranchIcon, XIcon } from 'lucide-react';
+import {
+  SearchIcon,
+  SparklesIcon,
+  ChevronDownIcon,
+  ExternalLinkIcon,
+  PlayIcon,
+  GitBranchIcon,
+  XIcon,
+  Building2Icon,
+  FileTextIcon,
+  ClockIcon,
+  ShieldCheckIcon,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -23,6 +35,13 @@ import { cn } from '@/lib/utils';
 
 const PAGE_SIZE = 20;
 
+// NOTE: a "Value ($)" range facet previously lived here, but
+// `/repository/contracts` does not accept value_min/value_max query params
+// (see backend/app/api/routes/repository.py::list_contracts) and the
+// ContractSummary response never includes `value` at all — so it could
+// never have actually filtered anything. Shipping a filter that silently
+// does nothing is worse than not having it; removed for the demo. See
+// NEEDED CHANGES in the handoff report.
 const FACETS: FacetGroup[] = [
   {
     type: 'select',
@@ -46,19 +65,46 @@ const FACETS: FacetGroup[] = [
       { label: 'Executed', value: 'executed' },
     ],
   },
-  { type: 'range', key: 'effective_date', label: 'Effective Date', unit: 'year' },
-  { type: 'range', key: 'value', label: 'Value ($)', unit: 'USD' },
+  { type: 'range', key: 'effective_date', label: 'Effective Date', unit: 'year', min: 2022, max: 2027 },
 ];
 
-function formatDate(d?: string) {
+function formatDate(d?: string | null) {
   if (!d) return '—';
-  return d.slice(0, 10);
+  const dt = new Date(d);
+  if (Number.isNaN(dt.getTime())) return d.slice(0, 10);
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function formatValue(v?: number) {
-  if (v === undefined || v === null) return '—';
+function formatValue(v?: number | null) {
+  if (v === undefined || v === null) return null;
   return `$${v.toLocaleString()}`;
 }
+
+// The counterparty-name extraction pipeline for "own paper" SaaS MSA
+// contracts has a known backend bug: it sometimes pulls a definitions-
+// clause fragment (e.g. `the "Effective Date`) instead of the actual
+// counterparty name. Rather than silently display garbage, detect the
+// pattern and fall back to a clear "not extracted" state. This is a
+// display-layer guard only — the real fix belongs in the party-extraction
+// pipeline (backend/, out of scope here). See NEEDED CHANGES.
+function isGarbledCounterpartyName(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  if (/^the\s/i.test(trimmed)) return true;
+  if (/["“”]/.test(trimmed)) return true;
+  return false;
+}
+
+function cleanCounterpartyName(row: ContractRow): string | null {
+  const raw = row.counterparty_name ?? row.counterparty_display_name;
+  if (!raw) return null;
+  return isGarbledCounterpartyName(raw) ? null : raw;
+}
+
+const PAPER_ORIGIN_META: Record<string, { label: string; icon: typeof Building2Icon }> = {
+  own: { label: 'Own paper', icon: FileTextIcon },
+  counterparty: { label: 'Counterparty paper', icon: Building2Icon },
+};
 
 // ─── Version expander panel ───────────────────────────────────────────────────
 
@@ -144,11 +190,6 @@ export default function RepositoryPage() {
       out.effective_date_from = `${dateRange[0]}-01-01`;
       out.effective_date_to = `${dateRange[1]}-12-31`;
     }
-    const valueRange = filters['value'] as [number, number] | undefined;
-    if (valueRange) {
-      out.value_min = valueRange[0];
-      out.value_max = valueRange[1];
-    }
     return out;
   })();
 
@@ -178,10 +219,37 @@ export default function RepositoryPage() {
       ? searchQuery.data
       : contractsQuery.data;
 
+  // The backend has no sort query param, so sorting is applied client-side
+  // to the current page of results only (it still beats a dead click).
+  // See NEEDED CHANGES for server-side sort support.
+  const sortedItems: ContractRow[] = (() => {
+    const items = activeData?.items ?? [];
+    if (!sortKey) return items;
+    const dir = sortDir === 'asc' ? 1 : -1;
+    const get = (row: ContractRow): string | number => {
+      switch (sortKey) {
+        case 'title':
+          return row.title?.toLowerCase() ?? '';
+        case 'contract_type':
+          return row.contract_type?.toLowerCase() ?? '';
+        case 'effective_date':
+          return row.effective_date ?? '';
+        default:
+          return '';
+      }
+    };
+    return [...items].sort((a, b) => {
+      const av = get(a);
+      const bv = get(b);
+      if (av < bv) return -1 * dir;
+      if (av > bv) return 1 * dir;
+      return 0;
+    });
+  })();
+
   function handleSort(key: string, dir: SortDirection) {
     setSortKey(key);
     setSortDir(dir);
-    setPage(1);
   }
 
   function handleSmartSubmit(e: React.FormEvent) {
@@ -199,22 +267,61 @@ export default function RepositoryPage() {
       key: 'title',
       header: 'Title',
       sortable: true,
-      cell: (row) => <span className="font-medium">{row.title}</span>,
+      cell: (row) => (
+        <div className="flex items-center gap-2 max-w-[320px]">
+          <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate font-medium" title={row.title}>
+            {row.title}
+          </span>
+        </div>
+      ),
     },
     {
       key: 'contract_type',
       header: 'Type',
       sortable: true,
-      cell: (row) => row.contract_type ? (
-        <span className="capitalize">{row.contract_type}</span>
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      ),
+      width: '180px',
+      cell: (row) => {
+        const originMeta = PAPER_ORIGIN_META[row.paper_origin];
+        const OriginIcon = originMeta?.icon;
+        return (
+          <div className="flex flex-col gap-1">
+            {row.contract_type ? (
+              <Badge variant="outline" className="w-fit capitalize">
+                {row.contract_type.replace(/_/g, ' ')}
+              </Badge>
+            ) : (
+              <span className="text-xs text-muted-foreground">—</span>
+            )}
+            {originMeta && OriginIcon && (
+              <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                <OriginIcon className="size-3" />
+                {originMeta.label}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'counterparty_display_name',
       header: 'Counterparty',
-      cell: (row) => row.counterparty_display_name ?? <span className="text-muted-foreground">—</span>,
+      cell: (row) => {
+        const name = cleanCounterpartyName(row);
+        const hadRawValue = !!(row.counterparty_name ?? row.counterparty_display_name);
+        if (name) return <span>{name}</span>;
+        if (hadRawValue) {
+          // We had a value but it matched the known garbled-extraction
+          // pattern — show an explicit "not extracted" state rather than
+          // garbage text or a silent dash.
+          return (
+            <span className="text-xs italic text-muted-foreground" title="Counterparty name could not be reliably extracted from this document">
+              Not extracted
+            </span>
+          );
+        }
+        return <span className="text-muted-foreground">—</span>;
+      },
     },
     {
       key: 'status',
@@ -224,23 +331,48 @@ export default function RepositoryPage() {
     {
       key: 'max_clause_severity',
       header: 'Risk',
-      cell: (row) =>
-        row.max_clause_severity ? (
-          <SeverityIndicator severity={row.max_clause_severity} />
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        ),
+      cell: (row) => {
+        if (row.max_clause_severity) {
+          return <SeverityIndicator severity={row.max_clause_severity} />;
+        }
+        if (row.status === 'analyzed' || row.status === 'redlined') {
+          return (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <ShieldCheckIcon className="size-3" />
+              No flags
+            </span>
+          );
+        }
+        return (
+          <Badge variant="ghost" className="gap-1 text-[11px] text-muted-foreground">
+            <ClockIcon className="size-3" />
+            Pending analysis
+          </Badge>
+        );
+      },
     },
     {
       key: 'effective_date',
       header: 'Effective',
-      cell: (row) => <span className="text-muted-foreground">{formatDate(row.effective_date)}</span>,
+      sortable: true,
+      cell: (row) => (
+        <div className="flex flex-col text-xs">
+          <span className="text-foreground">{formatDate(row.effective_date)}</span>
+          {row.expiry_date && (
+            <span className="text-muted-foreground">to {formatDate(row.expiry_date)}</span>
+          )}
+        </div>
+      ),
     },
     {
       key: 'value',
       header: 'Value',
       align: 'right',
-      cell: (row) => <span className="text-muted-foreground">{formatValue(row.value)}</span>,
+      cell: (row) => {
+        const formatted = formatValue(row.value);
+        if (formatted) return <span className="font-medium">{formatted}</span>;
+        return <span className="text-xs text-muted-foreground">Not extracted</span>;
+      },
     },
   ];
 
@@ -331,6 +463,13 @@ export default function RepositoryPage() {
 
         {/* Table area */}
         <div className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
+          {!isSmartMode && !isKeywordSearch && activeData && (
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">{activeData.total}</span> contracts
+              </p>
+            </div>
+          )}
           <QueryBoundary
             isLoading={activeIsLoading}
             isEmpty={!activeIsLoading && !activeError && (activeData?.items.length ?? 0) === 0}
@@ -347,7 +486,7 @@ export default function RepositoryPage() {
               <div className="flex flex-col gap-2">
                 <DataTable<ContractRow>
                   columns={COLUMNS}
-                  data={activeData.items}
+                  data={sortedItems}
                   total={activeData.total}
                   page={page}
                   pageSize={PAGE_SIZE}

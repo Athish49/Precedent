@@ -45,6 +45,14 @@ class ReviewRun(Base):
     # for reproducibility (plan section 5.1 step 4) are recorded here once
     # the resolution engine (task 4.2) runs.
     playbook_version_ids: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # Added by migration 020 (task 4.1; plan section B4). review_run remains
+    # the parent of the gate decision; analysis_run is the parent of findings.
+    analysis_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("analysis_run.id", name="fk_review_run_analysis_run", ondelete="SET NULL"),
+        nullable=True,
+    )
+    contract_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="running")
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

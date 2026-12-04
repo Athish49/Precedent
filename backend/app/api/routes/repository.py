@@ -14,7 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import AppError
 from app.db.base import get_session_factory
 from app.db.repositories.contract_repo import get_contract as repo_get_contract
+from app.db.repositories.contract_repo import get_contract_with_metadata as repo_get_contract_with_metadata
 from app.db.repositories.contract_repo import list_contracts as repo_list_contracts
+from app.db.repositories.contract_repo import list_contracts_enriched as repo_list_contracts_enriched
 from app.db.repositories.contract_repo import update_contract as repo_update_contract
 from app.db.repositories.search_repo import faceted_search, full_text_search
 from app.services.document_processing.context_capture import (
@@ -52,6 +54,12 @@ class ContractSummary(BaseModel):
     status: str
     contract_type: str | None
     counterparty_id: uuid.UUID | None
+    counterparty_name: str | None = None
+    effective_date: date | None = None
+    expiry_date: date | None = None
+    value: float | None = None
+    risk_score: float | None = None
+    max_clause_severity: str | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -190,7 +198,7 @@ async def list_contracts(
     offset: int = Query(default=0, ge=0),
 ) -> ContractListResponse:
     """Faceted contract list with optional filters."""
-    items, total = await repo_list_contracts(
+    items, total = await repo_list_contracts_enriched(
         session,
         contract_type=contract_type,
         counterparty_id=counterparty_id,

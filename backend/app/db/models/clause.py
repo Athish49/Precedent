@@ -42,8 +42,15 @@ class Clause(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     char_start: Mapped[int] = mapped_column(Integer, nullable=False)
     char_end: Mapped[int] = mapped_column(Integer, nullable=False)
-    # New column (task 1.3; plan section 4): issues detected inside the
-    # clause, keyed by `clause_issue.key`. Nullable; nothing populates it yet.
+    # New column (task 1.3; plan section 4), originally meant for issues
+    # detected inside the clause, keyed by `clause_issue.key`. Repurposed by
+    # Document Processing's `clause_typing.type_clause` (doc_proc task 2.4)
+    # to hold `clause_family.key` values instead: a compound heading (e.g.
+    # "Governing Law and Disputes") keeps one primary family on
+    # `clause_type` and records every other family the title also names
+    # here. S2 reads these as secondary families (task 5.1; see
+    # `contract_analysis.models.effective_clause_families`) and never
+    # writes to this column itself.
     issue_keys: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     # New columns (doc_proc task 1.1; migration 016). Made NOT NULL by
     # migration 019 (task 5.2): it was left nullable only so the old

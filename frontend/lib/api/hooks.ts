@@ -57,6 +57,7 @@ import type {
   ResolveParams,
   ResolveResponse,
   ReviewRun,
+  RunReviewResponse,
   RulePosition,
   RuleParameter,
   RuleObjection,
@@ -637,7 +638,10 @@ export function useRunAnalysis() {
 export function useRedlines(contractId: string) {
   return useQuery({
     queryKey: keys.redlines(contractId),
-    queryFn: () => apiFetch<Redline[]>(`/redlines/${contractId}`),
+    queryFn: async (): Promise<Redline[]> => {
+      const resp = await apiFetch<Redline[] | { redlines: Redline[] }>(`/redlines/${contractId}`);
+      return Array.isArray(resp) ? resp : resp.redlines;
+    },
     enabled: !!contractId,
   });
 }
@@ -845,7 +849,7 @@ export function useMonitorRun() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () =>
-      apiFetch<{ alerts_fired: number }>('/obligations/monitor/run', { method: 'POST' }),
+      apiFetch<{ deadline_alerts: number; renewal_alerts: number }>('/obligations/monitor/run', { method: 'POST' }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['alerts'] });
     },
@@ -908,7 +912,22 @@ export function useAckAlert() {
 export function useAnalyticsIntelligence() {
   return useQuery({
     queryKey: keys.analyticsIntelligence(),
-    queryFn: () => apiFetch<AnalyticsIntelligence>('/analytics/intelligence'),
+    queryFn: async (): Promise<AnalyticsIntelligence> => {
+      const rows = await apiFetch<Record<string, unknown>[]>('/analytics/intelligence');
+      if (!rows.length) return {};
+      const now = new Date();
+      const ninetyDays = now.getTime() + 90 * 24 * 60 * 60 * 1000;
+      const scored = rows.filter((r) => r.risk_score != null);
+      const riskSum = scored.reduce((s, r) => s + Number(r.risk_score), 0);
+      return {
+        'total contracts': rows.length,
+        'analyzed (scored)': scored.length,
+        'avg risk score': scored.length ? (riskSum / scored.length * 100).toFixed(0) + '%' : '—',
+        'high severity': rows.filter((r) => r.max_clause_severity === 'high').length,
+        'expiring 90d': rows.filter((r) => r.expiry_date && new Date(r.expiry_date as string).getTime() < ninetyDays).length,
+        'auto-renewal active': rows.filter((r) => r.auto_renewal === true).length,
+      };
+    },
   });
 }
 
@@ -929,17 +948,32 @@ export function useContractValue() {
 export function useAnalyticsTabular(columns?: string[]) {
   return useQuery({
     queryKey: keys.analyticsTabular(columns),
-    queryFn: () =>
-      apiFetch<AnalyticsTabular>('/analytics/tabular', {
-        params: columns?.length ? { columns: columns.join(',') } : undefined,
-      }),
+    queryFn: async (): Promise<AnalyticsTabular> => {
+      const qs = columns?.length
+        ? '?' + columns.map((c) => `columns=${encodeURIComponent(c)}`).join('&')
+        : '';
+      const rows = await apiFetch<Record<string, unknown>[]>(`/analytics/tabular${qs}`);
+      if (!rows.length) return { columns: [], rows: [] };
+      return { columns: Object.keys(rows[0]), rows };
+    },
   });
 }
 
 export function useRenewals() {
   return useQuery({
     queryKey: keys.renewals(),
-    queryFn: () => apiFetch<RenewalRow[]>('/analytics/renewals'),
+    queryFn: async (): Promise<RenewalRow[]> => {
+      const rows = await apiFetch<RenewalRow[]>('/analytics/renewals');
+      const today = new Date();
+      return rows.map((r) => ({
+        ...r,
+        days_remaining:
+          r.days_remaining ??
+          (r.expiry_date
+            ? Math.round((new Date(r.expiry_date).getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+            : NaN),
+      }));
+    },
   });
 }
 
@@ -955,7 +989,16 @@ export function useReviewRuns() {
 export function useReviewRun(runId: string) {
   return useQuery({
     queryKey: keys.reviewRun(runId),
-    queryFn: () => apiFetch<ReviewRun>(`/review/runs/${runId}`),
+    queryFn: async (): Promise<ReviewRun> => {
+      const resp = await apiFetch<RunReviewResponse>(`/review/runs/${runId}`);
+      return {
+        ...resp.run,
+        gate_decision: resp.gate_decision ?? resp.run.gate_decision,
+        gate_reason: resp.gate_reason ?? resp.run.gate_reason,
+        flags_count: resp.flags_count,
+        risk_score: resp.risk_score,
+      };
+    },
     enabled: !!runId,
     refetchInterval: (query) => {
       const data = query.state.data;
@@ -969,9 +1012,16 @@ export function useRunReview() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (contractId: string) =>
-      apiFetch<ReviewRun>('/review/run', { method: 'POST', body: { contract_id: contractId } }),
+      apiFetch<RunReviewResponse>('/review/run', { method: 'POST', body: { contract_id: contractId } }),
     onSuccess: (data) => {
-      queryClient.setQueryData(keys.reviewRun(data.id), data);
+      const run: ReviewRun = {
+        ...data.run,
+        gate_decision: data.gate_decision ?? data.run.gate_decision,
+        gate_reason: data.gate_reason ?? data.run.gate_reason,
+        flags_count: data.flags_count,
+        risk_score: data.risk_score,
+      };
+      queryClient.setQueryData(keys.reviewRun(String(data.run.id)), run);
     },
   });
 }
@@ -983,10 +1033,17 @@ export function useRunReviewUpload() {
       const form = new FormData();
       form.append('file', file);
       form.append('paper_origin', paper_origin);
-      return apiFetch<ReviewRun>('/review/run', { method: 'POST', body: form });
+      return apiFetch<RunReviewResponse>('/review/run', { method: 'POST', body: form });
     },
     onSuccess: (data) => {
-      queryClient.setQueryData(keys.reviewRun(data.id), data);
+      const run: ReviewRun = {
+        ...data.run,
+        gate_decision: data.gate_decision ?? data.run.gate_decision,
+        gate_reason: data.gate_reason ?? data.run.gate_reason,
+        flags_count: data.flags_count,
+        risk_score: data.risk_score,
+      };
+      queryClient.setQueryData(keys.reviewRun(String(data.run.id)), run);
       queryClient.invalidateQueries({ queryKey: ['contracts'] });
     },
   });

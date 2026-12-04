@@ -182,8 +182,18 @@ async def _lookup_playbook_language(
     redline route and contract analysis use for a contract missing these
     facts: an unknown/missing ``contract_type`` resolves as ``""`` (no
     agreement playbook matches, so the baseline playbook plus any matching
-    overlays still apply — task 4.2), a missing ``party_role`` as
-    ``"vendor"``, and a missing ``paper_origin`` as ``"own"``.
+    overlays still apply — task 4.2), a missing ``paper_origin`` as
+    ``"own"``.
+
+    A missing ``party_role`` resolves as ``"mutual"``, not ``"vendor"``:
+    unlike the review pipeline/redlines/contract analysis (which derive a
+    real role from the contract's own-party ``role_label`` via
+    ``contract_analysis.party_role.derive_party_role`` — pending_fixes.md
+    #7), this endpoint is called with a bare ``party_role`` string from the
+    request body and has no ``contract_id``/``Contract`` row to derive
+    from, so there is nothing to look up. ``"mutual"`` is the same
+    neutral-information default ``derive_party_role`` itself falls back to
+    when it has no signal, rather than silently assuming "vendor".
     ``deal_context`` is passed through as the resolution context, so overlay
     playbooks and rules with an ``applies_when`` condition apply here exactly
     as they do in review (playbook_plan.md section 5.5).
@@ -191,7 +201,7 @@ async def _lookup_playbook_language(
     resolved = await playbook_routing.resolve(
         session,
         contract_type or "",
-        party_role or "vendor",
+        party_role or "mutual",
         paper_origin or "own",
         context=deal_context or {},
     )

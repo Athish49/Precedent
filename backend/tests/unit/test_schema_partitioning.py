@@ -42,6 +42,7 @@ _SCANNED_DIRS = (_BACKEND / "app", _BACKEND / "scripts")
 
 _EXPECTED_TABLES = {
     "alert",
+    "analysis_run",
     "clause",
     "clause_embedding",
     "contract",

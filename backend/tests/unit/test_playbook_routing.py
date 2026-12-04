@@ -22,10 +22,13 @@ from fastapi.testclient import TestClient
 from app.api.routes.playbooks import _get_session
 from app.db.models.playbook import Playbook
 from app.main import app
+from app.schemas.playbook import ResolvedRule
 from app.services.playbook.routing import (
+    _match_with_missing_keys,
     _paper_scope_matches,
     _party_role_matches,
     matches,
+    merge_rule_strictness,
     resolve,
     rules_by_clause_type,
 )
@@ -219,6 +222,39 @@ def test_matches_all_keys_must_match() -> None:
     assert matches(condition, {"regimes": ["hipaa"], "region": ["eu"]}) is False
 
 
+def test_match_with_missing_keys_none_condition() -> None:
+    assert _match_with_missing_keys(None, {}) == (True, [])
+
+
+def test_match_with_missing_keys_present_and_matching() -> None:
+    assert _match_with_missing_keys({"region": ["eu"]}, {"region": "eu"}) == (True, [])
+
+
+def test_match_with_missing_keys_present_and_mismatched() -> None:
+    assert _match_with_missing_keys({"region": ["eu"]}, {"region": "us"}) == (False, [])
+
+
+def test_match_with_missing_keys_absent_key_keeps_match_true() -> None:
+    ok, missing = _match_with_missing_keys({"region": ["eu"]}, {})
+    assert ok is True
+    assert missing == ["region"]
+
+
+def test_match_with_missing_keys_null_value_counts_as_missing() -> None:
+    ok, missing = _match_with_missing_keys({"region": ["eu"]}, {"region": None})
+    assert ok is True
+    assert missing == ["region"]
+
+
+def test_match_with_missing_keys_mixed_missing_and_mismatched() -> None:
+    """One key missing, another present-but-mismatched: the mismatch still
+    drops the rule (ok=False), and the missing key is still reported."""
+    condition = {"region": ["eu"], "deal_value_band": ["mid"]}
+    ok, missing = _match_with_missing_keys(condition, {"deal_value_band": "high"})
+    assert ok is False
+    assert missing == ["region"]
+
+
 def test_party_role_matches_wildcard_and_equality() -> None:
     assert _party_role_matches("mutual", "vendor") is True
     assert _party_role_matches("mutual", "customer") is True
@@ -406,6 +442,88 @@ async def test_resolve_drops_rule_whose_applies_when_does_not_match() -> None:
 
     rule_keys = {r.rule_key for r in result.rules}
     assert rule_keys == {"a.always"}
+
+
+@pytest.mark.asyncio
+async def test_resolve_keeps_rule_and_notes_missing_context_key() -> None:
+    """Task 2.1 / C9: a context key the rule names but the deal never
+    supplied is unknown, not a mismatch — the rule must survive, with a
+    ContextNotice recording exactly which key was missing."""
+    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
+    fixture = _RepoFixture([base])
+    fixture.add_rules(
+        base,
+        [_make_rule("a.eu_only", applies_when={"region": ["eu"]})],
+        "1.0",
+    )
+
+    with fixture:
+        result = await resolve(
+            session=object(),
+            contract_type="whatever",
+            party_role="vendor",
+            paper_origin="own",
+            context={},
+        )
+
+    rule_keys = {r.rule_key for r in result.rules}
+    assert rule_keys == {"a.eu_only"}
+    assert len(result.context_notices) == 1
+    assert result.context_notices[0].rule_key == "a.eu_only"
+    assert result.context_notices[0].missing_keys == ["region"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_present_mismatched_key_still_drops_rule_no_notice() -> None:
+    """A context key that IS present but does not satisfy the condition is a
+    real mismatch, not an unknown — still drops the rule, and is not
+    reported as a context notice (that's reserved for missing keys)."""
+    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
+    fixture = _RepoFixture([base])
+    fixture.add_rules(
+        base,
+        [_make_rule("a.eu_only", applies_when={"region": ["eu"]})],
+        "1.0",
+    )
+
+    with fixture:
+        result = await resolve(
+            session=object(),
+            contract_type="whatever",
+            party_role="vendor",
+            paper_origin="own",
+            context={"region": "us"},
+        )
+
+    rule_keys = {r.rule_key for r in result.rules}
+    assert rule_keys == set()
+    assert result.context_notices == []
+
+
+@pytest.mark.asyncio
+async def test_resolve_present_matching_key_no_notice() -> None:
+    """A context key that is present and satisfies the condition matches
+    normally, with no notice raised."""
+    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
+    fixture = _RepoFixture([base])
+    fixture.add_rules(
+        base,
+        [_make_rule("a.eu_only", applies_when={"region": ["eu"]})],
+        "1.0",
+    )
+
+    with fixture:
+        result = await resolve(
+            session=object(),
+            contract_type="whatever",
+            party_role="vendor",
+            paper_origin="own",
+            context={"region": "eu"},
+        )
+
+    rule_keys = {r.rule_key for r in result.rules}
+    assert rule_keys == {"a.eu_only"}
+    assert result.context_notices == []
 
 
 @pytest.mark.asyncio
@@ -846,6 +964,124 @@ def test_resolved_rule_has_no_legacy_flat_fields() -> None:
         assert child in ResolvedRule.model_fields
 
 
+def test_rule_parameter_field_key_survives_resolve_validation() -> None:
+    """task 5.2 / X4: `RuleParameter.field_key` must flow through
+    `ResolvedRule.model_validate(rule)` without any change to `resolve()`
+    itself, since `ResolvedRule` builds its `parameters` list via pydantic's
+    attribute-based `from_attributes` mapping over the ORM row's
+    relationship."""
+    from app.schemas.playbook import ResolvedRule
+
+    now = datetime.now(UTC)
+    param = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_id=uuid.uuid4(),
+        key="cap_multiple_months",
+        label="Cap (months)",
+        value_type="number",
+        unit="months",
+        direction="lower_is_better",
+        preferred_value=None,
+        green_limit=12,
+        yellow_limit=18,
+        allowed_values=None,
+        extraction_hint=None,
+        context_overrides=None,
+        field_key="liability_cap_months",
+        created_at=now,
+        updated_at=now,
+    )
+    rule = SimpleNamespace(
+        id=uuid.uuid4(),
+        playbook_id=uuid.uuid4(),
+        playbook_version_id=uuid.uuid4(),
+        clause_type="limitation_of_liability",
+        issue_id=None,
+        rule_key="limitation_of_liability.cap_amount",
+        title=None,
+        position_summary=None,
+        risk_rationale=None,
+        required=True,
+        negotiable=None,
+        risk_weight=5.0,
+        default_zone="red",
+        needs_human_judgment=None,
+        judgment_note=None,
+        applies_when=None,
+        detection_guidance=None,
+        source_ref=None,
+        authored_by=None,
+        approved_by=None,
+        last_reviewed_at=None,
+        positions=[],
+        parameters=[param],
+        red_lines=[],
+        objections=[],
+        dependencies=[],
+        test_cases=[],
+        source_playbook_id=uuid.uuid4(),
+        source_playbook_name="base",
+        source_version="1",
+    )
+    resolved = ResolvedRule.model_validate(rule)
+    assert resolved.parameters[0].field_key == "liability_cap_months"
+
+
+def test_rule_dependency_trigger_and_requirement_survive_resolve_validation() -> None:
+    """task 6.3 / X4: `RuleDependency.trigger`/`.requirement` must flow
+    through `ResolvedRule.model_validate(rule)` the same way `field_key`
+    does for parameters -- no change needed in `resolve()` itself."""
+    from app.schemas.playbook import ResolvedRule
+
+    now = datetime.now(UTC)
+    dependency = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_id=uuid.uuid4(),
+        related_rule_key="limitation_of_liability.cap_amount",
+        relation="requires",
+        note="Carve-out only makes sense alongside a liability cap.",
+        trigger={"zone_in": ["green", "yellow"]},
+        requirement={"zone_not_in": ["red"], "addressed": True},
+        created_at=now,
+        updated_at=now,
+    )
+    rule = SimpleNamespace(
+        id=uuid.uuid4(),
+        playbook_id=uuid.uuid4(),
+        playbook_version_id=uuid.uuid4(),
+        clause_type="limitation_of_liability",
+        issue_id=None,
+        rule_key="limitation_of_liability.consequential_damages_exclusion",
+        title=None,
+        position_summary=None,
+        risk_rationale=None,
+        required=False,
+        negotiable=None,
+        risk_weight=3.0,
+        default_zone="yellow",
+        needs_human_judgment=None,
+        judgment_note=None,
+        applies_when=None,
+        detection_guidance=None,
+        source_ref=None,
+        authored_by=None,
+        approved_by=None,
+        last_reviewed_at=None,
+        positions=[],
+        parameters=[],
+        red_lines=[],
+        objections=[],
+        dependencies=[dependency],
+        test_cases=[],
+        source_playbook_id=uuid.uuid4(),
+        source_playbook_name="base",
+        source_version="1",
+    )
+    resolved = ResolvedRule.model_validate(rule)
+    assert resolved.dependencies[0].trigger == {"zone_in": ["green", "yellow"]}
+    assert resolved.dependencies[0].requirement == {"zone_not_in": ["red"], "addressed": True}
+
+
 @pytest.mark.asyncio
 async def test_resolve_carries_positions_and_red_lines_from_children() -> None:
     base = _make_playbook("halcyon-baseline", layer="base", practice_area="saas_msa", precedence=10)
@@ -905,3 +1141,195 @@ def test_rules_by_rule_key_indexes_every_rule() -> None:
     b = SimpleNamespace(rule_key="lol.b", clause_type="lol")
     resolved = SimpleNamespace(rules=[a, b])
     assert rules_by_rule_key(resolved) == {"lol.a": a, "lol.b": b}  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# merge_rule_strictness() — overlay stricter-or-equal guard (task 2.6 / N14)
+# ---------------------------------------------------------------------------
+
+
+def _winning(rule: SimpleNamespace, playbook_name: str = "winner-playbook") -> ResolvedRule:
+    rule.source_playbook_id = uuid.uuid4()
+    rule.source_playbook_name = playbook_name
+    rule.source_version = "1.0"
+    return ResolvedRule.model_validate(rule, from_attributes=True)
+
+
+def _param(key: str, direction: str, green_limit: object, yellow_limit: object) -> SimpleNamespace:
+    now = datetime.now(UTC)
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_id=uuid.uuid4(),
+        key=key,
+        label=key,
+        value_type="number",
+        unit=None,
+        direction=direction,
+        preferred_value=None,
+        green_limit=green_limit,
+        yellow_limit=yellow_limit,
+        allowed_values=None,
+        extraction_hint=None,
+        context_overrides=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def test_merge_rule_strictness_noop_when_winning_already_stricter() -> None:
+    winning = _winning(_make_rule("rk", required=True))
+    winning.negotiable = False
+    candidate = _make_rule("rk", required=False)
+    candidate.negotiable = True
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == []
+    assert merged is winning
+
+
+def test_merge_rule_strictness_more_red_lines_wins() -> None:
+    winning = _winning(_make_rule("rk"))
+    assert winning.red_lines == []
+    candidate = _make_rule("rk")
+    candidate.red_lines = [SimpleNamespace(key="rl1"), SimpleNamespace(key="rl2")]
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["red_lines"]
+    assert merged.red_lines == candidate.red_lines
+
+
+def test_merge_rule_strictness_non_negotiable_candidate_wins() -> None:
+    winning = _winning(_make_rule("rk"))
+    winning.negotiable = True
+    candidate = _make_rule("rk")
+    candidate.negotiable = False
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["negotiable"]
+    assert merged.negotiable is False
+
+
+def test_merge_rule_strictness_required_candidate_wins() -> None:
+    winning = _winning(_make_rule("rk", required=False))
+    candidate = _make_rule("rk", required=True)
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["required"]
+    assert merged.required is True
+
+
+def test_merge_rule_strictness_higher_zone_rank_wins() -> None:
+    winning = _winning(_make_rule("rk"))
+    winning.default_zone = "green"
+    candidate = _make_rule("rk")
+    candidate.default_zone = "red"
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["default_zone"]
+    assert merged.default_zone == "red"
+
+
+def test_merge_rule_strictness_unset_candidate_zone_is_not_looser() -> None:
+    """An unset/unrecognised default_zone on the *candidate* is treated as
+    the strictest (red) by the same fail-safe convention the evaluator
+    itself uses — it must never be read as "candidate has no opinion"."""
+    winning = _winning(_make_rule("rk"))
+    winning.default_zone = "red"
+    candidate = _make_rule("rk")
+    candidate.default_zone = None
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == []
+    assert merged is winning
+
+
+def test_merge_rule_strictness_parameter_limit_lower_is_better() -> None:
+    base_rule = _make_rule("rk")
+    base_rule.parameters = [
+        _param("cap_months", "lower_is_better", green_limit=24, yellow_limit=36)
+    ]
+    winning = _winning(base_rule)
+    candidate = _make_rule("rk")
+    candidate.parameters = [
+        _param("cap_months", "lower_is_better", green_limit=12, yellow_limit=36)
+    ]
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["parameters"]
+    assert merged.parameters[0].green_limit == 12
+    assert merged.parameters[0].yellow_limit == 36
+
+
+def test_merge_rule_strictness_parameter_limit_higher_is_better() -> None:
+    base_rule = _make_rule("rk")
+    base_rule.parameters = [
+        _param("notice_days", "higher_is_better", green_limit=30, yellow_limit=15)
+    ]
+    winning = _winning(base_rule)
+    candidate = _make_rule("rk")
+    candidate.parameters = [
+        _param("notice_days", "higher_is_better", green_limit=45, yellow_limit=15)
+    ]
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["parameters"]
+    assert merged.parameters[0].green_limit == 45
+
+
+def test_merge_rule_strictness_missing_limit_on_winning_adopts_candidates() -> None:
+    base_rule = _make_rule("rk")
+    base_rule.parameters = [
+        _param("cap_months", "lower_is_better", green_limit=None, yellow_limit=36)
+    ]
+    winning = _winning(base_rule)
+    candidate = _make_rule("rk")
+    candidate.parameters = [
+        _param("cap_months", "lower_is_better", green_limit=12, yellow_limit=36)
+    ]
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["parameters"]
+    assert merged.parameters[0].green_limit == 12
+
+
+def test_merge_rule_strictness_non_numeric_limit_left_alone() -> None:
+    base_rule = _make_rule("rk")
+    base_rule.parameters = [
+        _param("term", "lower_is_better", green_limit="annual", yellow_limit=None)
+    ]
+    winning = _winning(base_rule)
+    candidate = _make_rule("rk")
+    candidate.parameters = [
+        _param("term", "lower_is_better", green_limit="monthly", yellow_limit=None)
+    ]
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == []
+    assert merged is winning
+
+
+@pytest.mark.asyncio
+async def test_resolve_overlay_looser_than_baseline_is_tightened() -> None:
+    """An overlay repeating a baseline rule_key without repeating its red
+    lines must not silently drop those red lines from the merged result."""
+    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
+    overlay = _make_playbook(
+        "halcyon-hipaa-overlay",
+        layer="overlay",
+        practice_area="hipaa",
+        precedence=30,
+        applies_when={"regimes": ["hipaa"]},
+    )
+
+    base_rule = _make_rule("security.safeguards", required=True)
+    base_rule.red_lines = [SimpleNamespace(key="no_waiver_of_liability")]
+    overlay_rule = _make_rule("security.safeguards", required=False)
+
+    fixture = _RepoFixture([base, overlay])
+    fixture.add_rules(base, [base_rule], "1.0")
+    fixture.add_rules(overlay, [overlay_rule], "1.0")
+
+    with fixture:
+        result = await resolve(
+            session=object(),
+            contract_type="saas_msa",
+            party_role="vendor",
+            paper_origin="own",
+            context={"regimes": ["hipaa"]},
+        )
+
+    assert len(result.rules) == 1
+    rule = result.rules[0]
+    assert rule.source_playbook_name == "halcyon-hipaa-overlay"
+    assert rule.required is True
+    assert [rl.key for rl in rule.red_lines] == ["no_waiver_of_liability"]

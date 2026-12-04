@@ -47,3 +47,11 @@ async def fail_review_run(session: AsyncSession, run: ReviewRun) -> ReviewRun:
     run.completed_at = datetime.now(tz=UTC)
     await session.flush()
     return run
+
+
+async def list_review_runs(session: AsyncSession, limit: int = 100) -> list[ReviewRun]:
+    """Return all review runs ordered by started_at descending."""
+    result = await session.execute(
+        select(ReviewRun).order_by(ReviewRun.started_at.desc()).limit(limit)
+    )
+    return list(result.scalars().all())

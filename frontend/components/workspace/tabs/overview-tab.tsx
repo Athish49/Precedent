@@ -10,12 +10,32 @@ import { ProvenanceTag } from '@/components/primitives/provenance-tag';
 import { HoverCard } from '@/components/primitives/hover-card';
 import { Button } from '@/components/ui/button';
 import { useWorkspace } from '@/components/workspace/workspace-context';
-import type { ContractDetail, ContractField, Risk } from '@/lib/api/types';
+import { formatRiskScore, cn } from '@/lib/utils';
+import type { ContractDetail, ContractField } from '@/lib/api/types';
+import { flagBody, flagClauseType, humanizeRuleKey, type FlagEx, type RiskEx } from '../flag-format';
 
+// Dates from the backend are date-only ("YYYY-MM-DD"). `new Date(...)`
+// parses that as UTC midnight, so formatting it in a local timezone behind
+// UTC rendered one day early (e.g. "2026-03-03" → "Mar 2, 2026"). Forcing
+// the UTC timezone on the formatter keeps the calendar date backend and UI
+// agree on.
 function fmt(date?: string | null): string {
   if (!date) return '—';
-  return new Date(date).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  return new Date(date).toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
 }
+
+const ZONE_STYLES: Record<string, string> = {
+  red: 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
+  yellow: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300',
+  green: 'bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-300',
+};
+
+const SEVERITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
 
 function fieldByKey(fields: ContractField[], key: string): ContractField | undefined {
   return fields.find((f) => f.field_key === key);
@@ -52,10 +72,11 @@ function EvidenceValue({ display, field }: { display: React.ReactNode; field?: C
 interface ContentProps {
   contractId: string;
   contract: ContractDetail;
-  risk: Risk | undefined;
+  risk: RiskEx | undefined;
+  flags: FlagEx[];
 }
 
-function OverviewContent({ contractId, contract, risk }: ContentProps) {
+function OverviewContent({ contractId, contract, risk, flags }: ContentProps) {
   const { setSelected } = useWorkspace();
   const summarize = useSummarize();
   const [summary, setSummary] = useState<string | null>(null);
@@ -91,14 +112,101 @@ function OverviewContent({ contractId, contract, risk }: ContentProps) {
   const autoRenewalValue =
     typeof autoRenewalField?.value === 'boolean' ? autoRenewalField.value : undefined;
 
+  // "What matters" — the handful of flags a lawyer should see before
+  // anything else, ranked by severity. Drawn from the already-fetched
+  // analysis result, so this costs no extra request.
+  const topFlags = [...flags]
+    .sort((a, b) => (SEVERITY_RANK[a.severity] ?? 99) - (SEVERITY_RANK[b.severity] ?? 99))
+    .slice(0, 3);
+
+  function handleFlagClick(flag: FlagEx) {
+    setSelected({
+      id: flag.id,
+      charStart: flag.char_start,
+      charEnd: flag.char_end,
+      tabHint: 'analysis',
+    });
+  }
+
+  const hasStructuredFields = fields.length > 0;
+
   return (
-    <div className="flex flex-col gap-4 p-4">
-      {/* Risk header */}
+    <div className="flex flex-col gap-5 p-4">
+      {/* Risk header — the most prominent element on the page */}
       {risk && (
-        <div className="flex items-center gap-2">
-          <SeverityIndicator severity={risk.max_clause_severity} />
-          <span className="text-xs text-muted-foreground">Risk: {risk.score}/100</span>
-        </div>
+        <section
+          className={cn(
+            'rounded-lg border border-border p-3',
+            risk.max_clause_severity === 'high' && 'border-red-200 bg-red-50/60 dark:border-red-900/50 dark:bg-red-950/20',
+            risk.max_clause_severity === 'medium' && 'border-amber-200 bg-amber-50/60 dark:border-amber-900/50 dark:bg-amber-950/20',
+            risk.max_clause_severity === 'low' && 'border-border bg-muted/30'
+          )}
+        >
+          <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline gap-2">
+              <span className="text-2xl font-semibold tabular-nums text-foreground">
+                {formatRiskScore(risk.score)}
+              </span>
+              <SeverityIndicator severity={risk.max_clause_severity} />
+            </div>
+            {risk.max_zone && (
+              <span
+                className={cn(
+                  'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide',
+                  ZONE_STYLES[risk.max_zone] ?? 'bg-muted text-muted-foreground'
+                )}
+              >
+                {risk.max_zone} zone
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            Composite risk score, {flags.length} flag{flags.length === 1 ? '' : 's'} found across this contract
+          </p>
+        </section>
+      )}
+
+      {/* What matters — top flags by severity, click through to Analysis */}
+      {topFlags.length > 0 && (
+        <section>
+          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            What matters
+          </p>
+          <ul className="flex flex-col gap-1.5">
+            {topFlags.map((flag) => {
+              const clauseType = flagClauseType(flag);
+              const ruleLabel = humanizeRuleKey(flag.rule_key) ?? flagBody(flag);
+              return (
+                <li key={flag.id}>
+                  <button
+                    type="button"
+                    onClick={() => handleFlagClick(flag)}
+                    className="flex w-full items-start gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-left transition-colors hover:bg-muted/40"
+                  >
+                    <SeverityIndicator severity={flag.severity} className="mt-0.5 shrink-0" />
+                    <span className="min-w-0 flex-1 text-xs leading-snug text-foreground">
+                      {ruleLabel ?? 'Flagged clause'}
+                      {clauseType && (
+                        <span className="ml-1.5 text-[10px] font-normal uppercase tracking-wide text-muted-foreground">
+                          {clauseType}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {flags.length > topFlags.length && (
+            <button
+              type="button"
+              onClick={() => setSelected({ id: 'all-flags', tabHint: 'analysis' })}
+              className="mt-1.5 text-[11px] font-medium text-primary hover:underline"
+            >
+              View all {flags.length} flags →
+            </button>
+          )}
+        </section>
       )}
 
       {/* Summary */}
@@ -153,7 +261,7 @@ function OverviewContent({ contractId, contract, risk }: ContentProps) {
           </MetaField>
           <MetaField label="Governing law">
             <EvidenceValue
-              display={metadata.governing_law ?? '—'}
+              display={<span className="line-clamp-2">{metadata.governing_law ?? '—'}</span>}
               field={fieldByKey(fields, 'governing_law')}
             />
           </MetaField>
@@ -175,25 +283,41 @@ function OverviewContent({ contractId, contract, risk }: ContentProps) {
         </dl>
       </section>
 
-      {/* Governed fields with ComplianceChip */}
+      {/* Governed fields */}
       <section>
         <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Governed Fields</p>
-        <div className="flex flex-col gap-2">
-          <ComplianceChip
-            label="Payment terms"
-            foundValue={paymentTermsStr ?? '—'}
-            policyValue="Policy max"
-            state={paymentTermsStr ? 'deviation' : 'missing'}
-            onFocus={() => setSelected({ id: 'payment_terms_days', tabHint: 'analysis' })}
-          />
-          <ComplianceChip
-            label="Liability cap"
-            foundValue={liabilityCapStr ?? '—'}
-            policyValue="Policy max"
-            state={liabilityCapStr ? 'deviation' : 'missing'}
-            onFocus={() => setSelected({ id: 'liability_cap_amount', tabHint: 'analysis' })}
-          />
-        </div>
+        {!hasStructuredFields ? (
+          // No structured fields were extracted at all for this document —
+          // a real backend extraction gap (fields[] comes back empty even
+          // though the contract is `analyzed`), not something this tab
+          // should dress up as two alarming "missing" chips. Say it once,
+          // plainly, instead.
+          <p className="rounded-md bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
+            No structured fields extracted for this document.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {/* `state` previously claimed "deviation" against a literal
+                "Policy max" placeholder any time a value existed, with no
+                real policy comparison behind it. Without an actual
+                compliance check to compare against, a found value is just
+                a found value — only "missing" is a fact we actually know. */}
+            <ComplianceChip
+              label="Payment terms"
+              foundValue={paymentTermsStr ?? '—'}
+              policyValue="Policy max"
+              state={paymentTermsStr ? 'compliant' : 'missing'}
+              onFocus={() => setSelected({ id: 'payment_terms_days', tabHint: 'analysis' })}
+            />
+            <ComplianceChip
+              label="Liability cap"
+              foundValue={liabilityCapStr ?? '—'}
+              policyValue="Policy max"
+              state={liabilityCapStr ? 'compliant' : 'missing'}
+              onFocus={() => setSelected({ id: 'liability_cap_amount', tabHint: 'analysis' })}
+            />
+          </div>
+        )}
       </section>
     </div>
   );
@@ -217,6 +341,7 @@ export function OverviewTab({ contractId }: { contractId: string }) {
             contractId={contractId}
             contract={contractQuery.data}
             risk={analysisQuery.data?.risk}
+            flags={analysisQuery.data?.flags ?? []}
           />
         )}
       </QueryBoundary>

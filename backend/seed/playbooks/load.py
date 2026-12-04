@@ -691,6 +691,7 @@ async def _write_rule_set(
                 yellow_limit=parameter.yellow_limit,
                 allowed_values=parameter.allowed_values,
                 extraction_hint=parameter.extraction_hint,
+                field_key=parameter.field_key,
                 context_overrides=(
                     [o.model_dump() for o in parameter.context_overrides]
                     if parameter.context_overrides
@@ -744,6 +745,8 @@ async def _write_rule_set(
                 dependency.related_rule_key,
                 dependency.relation,
                 note=dependency.note,
+                trigger=dependency.trigger,
+                requirement=dependency.requirement,
             )
             counts.dependencies += 1
 

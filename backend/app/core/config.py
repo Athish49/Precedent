@@ -81,6 +81,14 @@ class Settings(BaseSettings):
         description="Runtime environment: 'dev' or 'prod'. Controls log level and dev shortcuts.",
     )
 
+    # ── Analysis (task 6.4) ───────────────────────────────────────────────────
+    exception_reuse_enabled: bool = Field(
+        default=False,
+        description="Opt-in (default off): annotate a yellow flag 'pre_approved' when "
+        "an approved, unexpired playbook_exception exists for the same counterparty, "
+        "rule_key, matched position and parameter values. Never applied to red flags.",
+    )
+
     # ── Analysis (task 4.4) ─────────────────────────────────────────────────
     layer2_max_prompt_chars: int = Field(
         default=60_000,

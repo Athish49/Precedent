@@ -15,7 +15,7 @@ Deterministic-first architecture: LLMs are used only where semantic understandin
 - **Normalized `counterpartyId` (S1)** is the grouping key for the Negotiation Memory Store.
 - **Seed is separate from the application.** Company content (playbooks, rules, roles, synthetic contracts and history) lives in `backend/seed/` and is loaded by its own commands. Reference data the application needs to run (agreement types, clause families) comes from migrations. Deleting the seed folder changes nothing about the application.
 
-### Playbook build status (2026-11-16)
+### Playbook build status (updated 2026-11-30)
 
 The playbook diagrams below (3, 4, 5, 7, 11, 12, 14) show the target design from `playbook_plan.md`. What exists in the code today:
 
@@ -24,9 +24,10 @@ The playbook diagrams below (3, 4, 5, 7, 11, 12, 14) show the target design from
 | Project namespace, schema-aware models and migrations, cloud-only storage, partition check, namespace guard | Built |
 | Playbook schema: migrations `010`–`012`, ORM models, repositories, response schemas, PATCH null semantics | Built |
 | Seed folder: isolation guard, file models, validator, coverage report, Halcyon content (7 playbooks, 130 rules, 9 versions) | Built |
-| Seed loader; synthetic contract corpus; negotiation history | Not yet built |
-| Contract type and context capture; resolution engine; zone evaluator; Layer 2 extraction; score normalisation and three-zone gate; ladder redlines; drafting lookup; versions and children API; rule test runner; bootstrap into drafts | Not yet built (phase 4). The running pipeline already reads positions/red_lines, not legacy columns, but still uses the two-outcome gate |
-| Drop of the five legacy rule columns (migration `015`); DB-backed clause-type synonym cache (`load_synonym_cache`, replacing the in-code `_SYNONYMS` dict) | Done in the model, schemas and frontend (task 5.5); migration authored and dry-run tested, not yet applied to a live database |
+| Seed loader; synthetic contract corpus; negotiation history | Built |
+| Contract type and context capture; resolution engine; zone evaluator; Layer 2 extraction; score normalisation and three-zone gate; ladder redlines; drafting lookup; versions and children API; rule test runner; bootstrap into drafts | Built and merged (`playbook_overhaul`, `document_processing_revamp`). The running pipeline reads positions/red_lines and uses the genuine three-outcome gate, not the legacy two-outcome one |
+| Drop of the five legacy rule columns (migration `015`); DB-backed clause-type synonym cache (`load_synonym_cache`, replacing the in-code `_SYNONYMS` dict) | Built and merged |
+| Contract Analysis hardening and run-scoping (fail-open fixes, deterministic parameter/quote parsing, per-rule assessments, `analysis_run` history table, approval-request persistence) | Implemented in the working tree per `contract_analysis_plan.md`/`contract_analysis_implementation.md`; pending the repository owner's manual commit as of 2026-11-30 — see `contract_analysis_status.md` |
 
 ---
 

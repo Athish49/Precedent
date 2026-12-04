@@ -1,9 +1,11 @@
 -- Analytics Views (S9)
--- Human-readable reference for the 5 analytics views.
--- Managed by migration 009_analytics_views.py (initial creation) and
+-- Human-readable reference for the now 6 analytics views.
+-- Managed by migration 009_analytics_views.py (initial creation),
 -- migration 018_doc_proc_analytics_views.py (repointed onto the typed
 -- contract_metadata columns from the document-processing schema change,
--- plan section 7.3).
+-- plan section 7.3), and migration 021_analysis_run_constraints.py (task
+-- 4.5; plan section B4's 014b -- rewrites v_portfolio_risk onto the
+-- analysis_run table and adds v_rule_usage).
 --
 -- Every object is qualified with the project schema, because the database is
 -- shared with other projects. The schema name is not written here: it comes
@@ -53,55 +55,73 @@ LEFT JOIN LATERAL (
 
 -- ---------------------------------------------------------------------------
 -- 2. v_portfolio_risk
---    Severity-weighted roll-up: high=3, medium=2, low=1.
+--    Severity-weighted roll-up aligned with scoring._SEVERITY_BASE's real
+--    geometric scale: high=9, medium=3, low=1 (task 4.5; was an ad-hoc
+--    linear 3/2/1 before this migration). Drives from `contract` with LEFT
+--    JOINs so a contract with no analysis yet still appears (fixing P2-M's
+--    "drops flag-less contracts from averages"). Sources zone/red/yellow
+--    counts and max_zone from the current completed analysis_run, not
+--    severity, since zone is the gate's actual input.
 --    Portfolio score = SUM(weighted_flags) / total_contracts (via AVG).
 -- ---------------------------------------------------------------------------
 DROP VIEW IF EXISTS :"schema".v_portfolio_risk;
 CREATE VIEW :"schema".v_portfolio_risk AS
-WITH flag_weights AS (
+WITH current_run AS (
+    SELECT contract_id, id AS analysis_run_id
+    FROM :"schema".analysis_run
+    WHERE is_current AND status = 'completed'
+),
+flag_weights AS (
     SELECT
-        contract_id,
-        SUM(CASE severity WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END) AS weighted_flag_score,
-        COUNT(*) FILTER (WHERE severity = 'high')   AS high_count,
-        COUNT(*) FILTER (WHERE severity = 'medium') AS medium_count,
-        COUNT(*) FILTER (WHERE severity = 'low')    AS low_count,
-        COUNT(*)                                     AS total_flags
-    FROM :"schema".flag
-    GROUP BY contract_id
+        cr.contract_id,
+        SUM(
+            CASE f.severity WHEN 'high' THEN 9 WHEN 'medium' THEN 3 ELSE 1 END
+        ) AS weighted_flag_score,
+        COUNT(*) FILTER (WHERE f.severity = 'high')   AS high_count,
+        COUNT(*) FILTER (WHERE f.severity = 'medium') AS medium_count,
+        COUNT(*) FILTER (WHERE f.severity = 'low')    AS low_count,
+        COUNT(*) FILTER (WHERE f.zone = 'red')        AS red_count,
+        COUNT(*) FILTER (WHERE f.zone = 'yellow')     AS yellow_count,
+        COUNT(*)                                       AS total_flags
+    FROM current_run cr
+    LEFT JOIN :"schema".flag f ON f.analysis_run_id = cr.analysis_run_id
+    GROUP BY cr.contract_id
 ),
 contract_risk AS (
     SELECT
-        fw.contract_id,
+        c.id AS contract_id,
         fw.weighted_flag_score,
         fw.high_count,
         fw.medium_count,
         fw.low_count,
+        fw.red_count,
+        fw.yellow_count,
         fw.total_flags,
-        rs.score          AS risk_score,
-        rs.max_clause_severity
-    FROM flag_weights fw
-    LEFT JOIN LATERAL (
-        SELECT score, max_clause_severity
-        FROM :"schema".risk_score
-        WHERE contract_id = fw.contract_id AND clause_id IS NULL
-        ORDER BY created_at DESC
-        LIMIT 1
-    ) rs ON true
+        rs.score       AS risk_score,
+        rs.max_clause_severity,
+        rs.max_zone
+    FROM :"schema".contract c
+    LEFT JOIN flag_weights fw ON fw.contract_id = c.id
+    LEFT JOIN current_run cr ON cr.contract_id = c.id
+    LEFT JOIN :"schema".risk_score rs ON rs.analysis_run_id = cr.analysis_run_id
 )
 SELECT
     COUNT(*)                         AS total_contracts,
     SUM(high_count)                  AS total_high_flags,
     SUM(medium_count)                AS total_medium_flags,
     SUM(low_count)                   AS total_low_flags,
+    SUM(red_count)                   AS total_red_flags,
+    SUM(yellow_count)                AS total_yellow_flags,
     SUM(total_flags)                 AS total_flags,
-    ROUND(AVG(weighted_flag_score)::numeric, 2) AS avg_weighted_flag_score,
-    ROUND(AVG(risk_score)::numeric, 4)          AS avg_risk_score,
+    ROUND(AVG(COALESCE(weighted_flag_score, 0))::numeric, 2) AS avg_weighted_flag_score,
+    ROUND(AVG(risk_score)::numeric, 4)                       AS avg_risk_score,
     COUNT(*) FILTER (WHERE max_clause_severity = 'high')   AS contracts_high_severity,
     COUNT(*) FILTER (WHERE max_clause_severity = 'medium') AS contracts_medium_severity,
-    COUNT(*) FILTER (WHERE max_clause_severity = 'low')    AS contracts_low_severity
+    COUNT(*) FILTER (WHERE max_clause_severity = 'low')    AS contracts_low_severity,
+    COUNT(*) FILTER (WHERE max_zone = 'red')               AS contracts_max_zone_red,
+    COUNT(*) FILTER (WHERE max_zone = 'yellow')            AS contracts_max_zone_yellow,
+    COUNT(*) FILTER (WHERE max_zone = 'green')             AS contracts_max_zone_green
 FROM contract_risk;
-
-
 -- ---------------------------------------------------------------------------
 -- 3. v_contract_value
 --    One row per contract: typed financial columns from contract_metadata.
@@ -240,3 +260,27 @@ LEFT JOIN LATERAL (
     ORDER BY fired_at DESC
     LIMIT 1
 ) al ON true;
+
+
+-- ---------------------------------------------------------------------------
+-- 6. v_rule_usage
+--    How often each rule fires, by rung and playbook version (task 4.5;
+--    plan section P3 "v_rule_usage view ... after P1-E, because decision
+--    events currently carry the wrong rule key"). Only the flag side is
+--    populated for now; a decision_event/playbook_exception join is a
+--    different stream's data and is left as a later additive join.
+-- ---------------------------------------------------------------------------
+DROP VIEW IF EXISTS :"schema".v_rule_usage;
+CREATE VIEW :"schema".v_rule_usage AS
+SELECT
+    f.rule_key,
+    f.playbook_version_id,
+    pos.rung,
+    COUNT(*)                                     AS flag_count,
+    COUNT(*) FILTER (WHERE f.zone = 'red')        AS red_count,
+    COUNT(*) FILTER (WHERE f.zone = 'yellow')     AS yellow_count,
+    COUNT(DISTINCT f.contract_id)                 AS distinct_contracts
+FROM :"schema".flag f
+LEFT JOIN :"schema".rule_position pos ON pos.id = f.position_id
+WHERE f.rule_key IS NOT NULL
+GROUP BY f.rule_key, f.playbook_version_id, pos.rung;

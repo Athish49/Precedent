@@ -257,9 +257,11 @@ async def test_draft_clause_playbook_miss_no_rule_falls_through_to_frequency() -
 async def test_draft_clause_missing_facts_still_resolves_baseline() -> None:
     """No contract_type/party_role/paper_origin/deal_context supplied →
     resolve() still runs (task 4.2: an unknown type resolves the baseline
-    playbook), with the repo-wide fallbacks ``""`` / ``"vendor"`` /
-    ``"own"`` and an empty context. A baseline rule for the clause type
-    therefore still yields playbook language."""
+    playbook), with the fallbacks ``""`` / ``"mutual"`` / ``"own"`` and an
+    empty context (pending_fixes.md #7: ``"mutual"``, not the old silent
+    ``"vendor"`` bias, since this endpoint has no contract row to derive a
+    real role from). A baseline rule for the clause type therefore still
+    yields playbook language."""
     session = _mock_session()
     position = SimpleNamespace(kind="preferred", rung=0, language="Baseline indemnity.")
     rule = SimpleNamespace(
@@ -282,7 +284,7 @@ async def test_draft_clause_missing_facts_still_resolves_baseline() -> None:
 
     assert result.source == "playbook"
     assert result.text == "Baseline indemnity."
-    resolve_mock.assert_awaited_once_with(session, "", "vendor", "own", context={})
+    resolve_mock.assert_awaited_once_with(session, "", "mutual", "own", context={})
     freq_mock.assert_not_called()
     llm_mock.assert_not_called()
 

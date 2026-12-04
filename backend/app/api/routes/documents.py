@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import AppError
 from app.core.config import get_settings
 from app.db.base import get_session_factory
-from app.db.models.analysis import Flag
+from app.db.models.analysis import AnalysisRun, Flag
 from app.db.models.contract import Contract, ContractMetadata, ContractVersion, Party
 from app.db.models.party_link import ContractParty, ContractSignatory
 from app.db.models.redline import Redline
@@ -382,12 +382,18 @@ async def reprocess_document(
         )
 
     if force:
-        if has_flag is not None:
-            await session.execute(Flag.__table__.delete().where(Flag.contract_id == contract_id))
-        if has_redline is not None:
-            await session.execute(
-                Redline.__table__.delete().where(Redline.contract_id == contract_id)
-            )
+        # Task 5.6 / C6: delete the contract's `analysis_run` rows rather
+        # than `Flag`/`Redline` directly -- every flag/risk_score/redline
+        # row now carries a CASCADE FK to `analysis_run` (migrations
+        # 020-021), so this also removes the `risk_score` rows a prior
+        # version of this endpoint left behind (a real bug: it deleted
+        # flags and redlines but never risk scores, leaving a stale score
+        # for a contract whose flags were gone). `decision_event` has no
+        # FK to any of these and is deliberately never touched, so
+        # negotiation history survives a reprocess.
+        await session.execute(
+            AnalysisRun.__table__.delete().where(AnalysisRun.contract_id == contract_id)
+        )
 
     contract_row.status = "processing"
     contract_row.status_reason = None

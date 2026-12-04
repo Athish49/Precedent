@@ -581,6 +581,43 @@ def test_reprocess_force_discards_analysis_and_returns_202() -> None:
     assert session.committed >= 1
 
 
+def test_reprocess_force_deletes_analysis_run_not_flag_or_redline_directly() -> None:
+    """Task 5.6 / C6: a prior version of this endpoint deleted `flag` and
+    `redline` rows directly but never `risk_score`, leaving a stale score
+    for a contract whose flags were gone. Deleting `analysis_run` instead
+    cascades to all three (migrations 020-021's CASCADE FKs) in one
+    statement, fixing that gap without ever touching `decision_event`.
+    """
+    contract_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    contract = _reprocess_contract(contract_id, version_id)
+    flag_id = uuid.uuid4()
+
+    session = _FakeSession(
+        [
+            _FakeResult(scalar=contract),  # contract lookup
+            _FakeResult(scalar=flag_id),  # has_flag
+            _FakeResult(scalar=None),  # has_redline
+            _FakeResult(),  # delete analysis_run rows (cascades)
+        ]
+    )
+    _override_session(session)
+
+    with (
+        patch("app.api.routes.documents.run_ingest", new=AsyncMock()),
+        patch("app.api.routes.documents.get_session_factory", return_value=MagicMock()),
+    ):
+        response = client.post(f"/api/documents/{contract_id}/reprocess?force=true")
+
+    assert response.status_code == 202
+    delete_stmt = session.executed_statements[-1]
+    compiled = str(delete_stmt)
+    assert "analysis_run" in compiled
+    assert "DELETE FROM flag" not in compiled
+    assert "DELETE FROM redline" not in compiled
+    assert "decision_event" not in compiled
+
+
 def test_reprocess_no_existing_analysis_returns_202() -> None:
     contract_id = uuid.uuid4()
     version_id = uuid.uuid4()

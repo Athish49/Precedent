@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 class ContractIntelligenceRow(BaseModel):
@@ -98,6 +98,7 @@ class RenewalDashboardRow(BaseModel):
     counterparty_id: uuid.UUID | None
     counterparty_name: str | None
     expiry_date: datetime.date | None
+    days_remaining: int | None = None
     auto_renewal: bool | None
     renewal_notice_days: int | None
     governing_law: str | None
@@ -109,3 +110,9 @@ class RenewalDashboardRow(BaseModel):
     last_alert_at: datetime.datetime | None
     alert_acknowledged: bool | None
     contract_status: str | None
+
+    @model_validator(mode='after')
+    def compute_days_remaining(self) -> 'RenewalDashboardRow':
+        if self.expiry_date is not None and self.days_remaining is None:
+            self.days_remaining = (self.expiry_date - datetime.date.today()).days
+        return self

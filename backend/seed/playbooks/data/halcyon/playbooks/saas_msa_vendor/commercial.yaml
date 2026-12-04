@@ -804,6 +804,7 @@ rules:
         preferred_value: 36
         green_limit: 12
         yellow_limit: 3
+        field_key: initial_term_months
         extraction_hint: >
           Read the stated Initial Term or Subscription Term length directly
           in months, converting years to months. Month-to-month or
@@ -859,6 +860,8 @@ rules:
         note: >
           A longer Initial Term is a reasonable basis to offer a lower
           renewal price-increase cap or a fixed price for the term.
+        trigger: {zone_in: [green, yellow]}
+        requirement: {give_get_key: give_get}
     test_cases:
       - name: Standard 36-month term
         expected_outcome: compliant
@@ -979,6 +982,7 @@ rules:
         preferred_value: 60
         green_limit: 30
         yellow_limit: 15
+        field_key: renewal_notice_days
         extraction_hint: >
           Read the stated number of days' notice required to stop automatic
           renewal. This parameter does not apply when there is no
@@ -995,6 +999,7 @@ rules:
         preferred_value: 12
         green_limit: 12
         yellow_limit: 6
+        field_key: renewal_term_months
         extraction_hint: >
           Read the stated length of each successive Renewal Term in months.
           Does not apply when there is no auto-renewal at all.

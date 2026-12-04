@@ -3,16 +3,32 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { useAlerts, useAckAlert, useMonitorRun } from '@/lib/api/hooks';
+import { toast } from 'sonner';
+import { RadarIcon } from 'lucide-react';
+import { useAlerts, useAckAlert, useMonitorRun, useContracts } from '@/lib/api/hooks';
 import { FilterRail } from '@/components/primitives/filter-rail';
 import { StatusBadge } from '@/components/primitives/status-badge';
 import { ComplianceChip } from '@/components/primitives/compliance-chip';
 import { QueryBoundary } from '@/components/primitives/query-boundary';
+import { ObligationsEmptyState } from '@/components/obligations/obligations-empty-state';
 import { undoToast } from '@/lib/undo-toast';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { AlertType, AlertFilters } from '@/lib/api/types';
 import type { FacetGroup, FilterState } from '@/components/primitives/filter-rail';
+
+/**
+ * The `useMonitorRun` hook types its response as `{ alerts_fired: number }`,
+ * but the live backend (backend/app/schemas/obligations.py::MonitorRunResponse)
+ * actually returns `{ deadline_alerts: number; renewal_alerts: number }`. We read
+ * the real shape defensively here rather than editing the shared hook (out of
+ * scope for this page) — see NEEDED CHANGES.
+ */
+interface MonitorRunResultShape {
+  alerts_fired?: number;
+  deadline_alerts?: number;
+  renewal_alerts?: number;
+}
 
 const FACETS: FacetGroup[] = [
   {
@@ -57,15 +73,40 @@ export default function ObligationsPage() {
   const alertsQuery = useAlerts(alertFilters);
   const ackAlert = useAckAlert();
   const monitorRun = useMonitorRun();
+  // Minimal-payload call just to surface a contract count in the monitor summary.
+  const contractsQuery = useContracts({ limit: 1 });
+  const totalContracts = contractsQuery.data?.total;
 
   const alerts = alertsQuery.data ?? [];
   const unackedCount = alerts.filter((a) => !a.acknowledged).length;
+  const hasActiveFilters = Object.values(filterState).some((v) => v && v.length > 0);
 
   function handleMonitorRun() {
     monitorRun.mutate(undefined, {
-      onSuccess: (data) => {
-        setMonitorMsg(`Monitor run complete — ${data.alerts_fired} alerts fired`);
-        setTimeout(() => setMonitorMsg(null), 3000);
+      onSuccess: (raw) => {
+        const data = raw as unknown as MonitorRunResultShape;
+        const deadlineCount = data.deadline_alerts ?? 0;
+        const renewalCount = data.renewal_alerts ?? 0;
+        const total = data.alerts_fired ?? deadlineCount + renewalCount;
+        const scope =
+          typeof totalContracts === 'number' ? ` across ${totalContracts} contracts` : '';
+        const message = `Monitor ran: ${deadlineCount} deadline alert${
+          deadlineCount === 1 ? '' : 's'
+        }, ${renewalCount} renewal alert${renewalCount === 1 ? '' : 's'} found${scope}.`;
+
+        setMonitorMsg(message);
+        setTimeout(() => setMonitorMsg(null), 6000);
+
+        if (total > 0) {
+          toast.success(message);
+        } else {
+          toast.info(message, {
+            description: 'No action needed — the portfolio is clear right now.',
+          });
+        }
+      },
+      onError: () => {
+        toast.error('Monitor run failed. Please try again.');
       },
     });
   }
@@ -98,15 +139,13 @@ export default function ObligationsPage() {
           )}
           <div className="ml-auto flex items-center gap-2">
             {monitorMsg && (
-              <span className="text-xs text-muted-foreground">{monitorMsg}</span>
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <RadarIcon className="size-3.5 text-primary" />
+                {monitorMsg}
+              </span>
             )}
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={handleMonitorRun}
-              disabled={monitorRun.isPending}
-            >
-              {monitorRun.isPending ? 'Running…' : 'Run Monitor'}
+            <Button size="sm" onClick={handleMonitorRun} disabled={monitorRun.isPending}>
+              {monitorRun.isPending ? 'Running monitor…' : 'Run Monitor'}
             </Button>
           </div>
         </div>
@@ -116,10 +155,17 @@ export default function ObligationsPage() {
           <QueryBoundary
             isLoading={alertsQuery.isLoading}
             error={alertsQuery.error ?? null}
-            isEmpty={alerts.length === 0}
-            emptyMessage="No alerts match current filters."
+            isEmpty={false}
             onRetry={() => void alertsQuery.refetch()}
           >
+            {alerts.length === 0 ? (
+              <ObligationsEmptyState
+                hasActiveFilters={hasActiveFilters}
+                onClearFilters={() => setFilterState({})}
+                onRunMonitor={handleMonitorRun}
+                isRunning={monitorRun.isPending}
+              />
+            ) : (
             <div className="space-y-3">
               {alerts.map((alert) => (
                 <div
@@ -218,6 +264,7 @@ export default function ObligationsPage() {
                 </div>
               ))}
             </div>
+            )}
           </QueryBoundary>
         </div>
       </div>

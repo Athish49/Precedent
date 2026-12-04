@@ -32,6 +32,7 @@ async def persist_redline(
     stance_mode: str,
     preferred_language: str | None,
     review_run_id: uuid.UUID | None = None,
+    analysis_run_id: uuid.UUID | None = None,
     rule: ResolvedRule | None = None,
     preferred_position: RulePositionResponse | None = None,
     matched_objection: RuleObjectionResponse | None = None,
@@ -55,6 +56,10 @@ async def persist_redline(
         preferred_language: Playbook preferred (rung 0) language for this
             clause, or None.
         review_run_id: Optional review run UUID (no FK yet).
+        analysis_run_id: The analysis_run this redline's flag was raised
+            against (task 4.1's ``redline.analysis_run_id`` column; task 4.4
+            wires it through so a redline is traceable to the exact run,
+            not just the contract).
         rule: The resolved playbook rule this redline was generated from, or
             None if no rule matched (task 4.6 item 4: supplies
             ``rule_id``/``rule_key``/``playbook_version_id`` for the
@@ -76,7 +81,9 @@ async def persist_redline(
     # 1. The counterparty comment: the matching objection's response wins
     #    over whatever the model wrote (task 4.6 item 2).
     counterparty_comment = (
-        matched_objection.response if matched_objection is not None else redline_out.counterparty_comment
+        matched_objection.response
+        if matched_objection is not None
+        else redline_out.counterparty_comment
     )
 
     # 2. Assemble deterministic rationale dict (no LLM).
@@ -105,6 +112,7 @@ async def persist_redline(
         clause_id=flag.clause_id,
         flag_id=flag.id,
         review_run_id=review_run_id,
+        analysis_run_id=analysis_run_id,
         position_id=preferred_position.id if preferred_position is not None else None,
         objection_id=matched_objection.id if matched_objection is not None else None,
         stance_mode=stance_mode,

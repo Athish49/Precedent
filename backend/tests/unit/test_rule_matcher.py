@@ -16,8 +16,8 @@ from app.services.contract_analysis.rule_matcher import (
 # ---------------------------------------------------------------------------
 
 
-def _clause(clause_type: str) -> SimpleNamespace:
-    return SimpleNamespace(id=uuid.uuid4(), clause_type=clause_type)
+def _clause(clause_type: str, issue_keys: tuple[str, ...] | None = None) -> SimpleNamespace:
+    return SimpleNamespace(id=uuid.uuid4(), clause_type=clause_type, issue_keys=issue_keys)
 
 
 def _rule(clause_type: str, rule_key: str | None = None) -> MagicMock:
@@ -99,6 +99,78 @@ def test_multiple_rules_same_clause_type_all_grouped() -> None:
     matches = match_clauses_to_rules([clause], _resolved(cap, carveouts, consequential))
     assert len(matches) == 1
     assert matches[0].rules == [cap, carveouts, consequential]
+
+
+# ---------------------------------------------------------------------------
+# Task 5.1: secondary families (clause.issue_keys)
+# ---------------------------------------------------------------------------
+
+
+def test_compound_clause_matches_both_primary_and_secondary_family_rules() -> None:
+    """A clause with a secondary family on `issue_keys` (the shape
+    `clause_typing.type_clause` gives a compound heading like "Governing
+    Law and Disputes") gets rules from both families, deduped by rule_key,
+    in `resolved.rules`' order."""
+    clause = _clause("governing_law", issue_keys=("dispute_resolution",))
+    primary_rule = _rule("governing_law", "governing_law.choice_of_law")
+    secondary_rule = _rule("dispute_resolution", "dispute_resolution.forum")
+    unrelated_rule = _rule("payment", "payment.terms")
+    matches = match_clauses_to_rules(
+        [clause], _resolved(primary_rule, secondary_rule, unrelated_rule)
+    )
+    assert len(matches) == 1
+    assert matches[0].rules == [primary_rule, secondary_rule]
+
+
+def test_secondary_family_with_no_rules_adds_nothing() -> None:
+    """A secondary family that has no resolved rule changes nothing -- same
+    as an ungoverned clause type today."""
+    clause = _clause("governing_law", issue_keys=("dispute_resolution",))
+    rule = _rule("governing_law")
+    matches = match_clauses_to_rules([clause], _resolved(rule))
+    assert matches[0].rules == [rule]
+
+
+def test_issue_keys_none_behaves_like_absent() -> None:
+    """A clause with `issue_keys=None` (the common case) matches only its
+    primary family, same as before this task."""
+    clause = _clause("indemnification", issue_keys=None)
+    rule = _rule("indemnification")
+    matches = match_clauses_to_rules([clause], _resolved(rule))
+    assert matches[0].rules == [rule]
+
+
+def test_descendant_family_adds_rules_to_the_top_clause() -> None:
+    """A level>=2 descendant's family, folded onto its level-1 ancestor via
+    `descendant_families_by_clause`, adds that family's rules to the
+    ancestor's match -- the same mechanism as `issue_keys`, just sourced
+    from a different place (task 5.1)."""
+    clause = _clause("governing_law")
+    primary_rule = _rule("governing_law", "governing_law.choice_of_law")
+    descendant_rule = _rule("dispute_resolution", "dispute_resolution.forum")
+    matches = match_clauses_to_rules(
+        [clause],
+        _resolved(primary_rule, descendant_rule),
+        {clause.id: frozenset({"dispute_resolution"})},
+    )
+    assert matches[0].rules == [primary_rule, descendant_rule]
+
+
+def test_descendant_families_by_clause_omitted_behaves_as_before() -> None:
+    clause = _clause("governing_law")
+    rule = _rule("governing_law")
+    matches = match_clauses_to_rules([clause], _resolved(rule))
+    assert matches[0].rules == [rule]
+
+
+def test_a_rule_is_never_duplicated_even_if_its_family_is_both_primary_and_secondary() -> None:
+    """Defensive: a (hypothetical, malformed) clause whose issue_keys
+    repeats its own primary clause_type still yields each matching rule
+    exactly once."""
+    clause = _clause("governing_law", issue_keys=("governing_law",))
+    rule = _rule("governing_law")
+    matches = match_clauses_to_rules([clause], _resolved(rule))
+    assert matches[0].rules == [rule]
 
 
 # ---------------------------------------------------------------------------

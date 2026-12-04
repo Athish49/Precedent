@@ -282,6 +282,85 @@ def test_missing_case_uses_rule_default_zone_regardless_of_required(
     assert summary.failed_cases == 0
 
 
+def test_deterministic_mode_decides_numeric_parameter_case_with_no_positions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule with exactly one numeric parameter and no positions at all can
+    be decided by the unit-aware extractor (task 1.3) alone -- there is
+    nothing a position match could disambiguate, so this does not need the
+    model (task 6.1 / N10)."""
+    monkeypatch.setattr(test_runner, "gateway", _RefusingGateway())
+
+    parameter = _parameter(
+        key="notice_days",
+        value_type="duration_days",
+        direction="higher_is_better",
+        green_limit=30,
+        yellow_limit=15,
+    )
+    rule = _rule(
+        "term.notice_period",
+        parameters=[parameter],
+        default_zone="red",
+        test_cases=[
+            _test_case(
+                "Compliant notice period",
+                expected_outcome="deviation",
+                expected_zone="green",
+                sample_text="Either party may terminate on 45 days' written notice.",
+            ),
+            _test_case(
+                "Below the yellow limit",
+                expected_outcome="deviation",
+                expected_zone="red",
+                sample_text="Either party may terminate on 5 days' written notice.",
+            ),
+        ],
+    )
+
+    assert test_runner.count_required_model_calls([("pb", rule)]) == 0
+
+    summary = test_runner.run_rule_tests([("pb", rule)], deterministic=True)
+
+    assert summary.skipped_cases == 0
+    assert summary.passed_cases == 2
+    assert summary.failed_cases == 0
+    assert summary.model_calls_made == 0
+
+
+def test_deterministic_mode_leaves_ambiguous_numeric_case_for_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two numeric parameters on one rule means the sample text's number
+    can't be safely attributed to either without the model; a rule with any
+    position also needs the model's judgment on which position matched (see
+    ``_structural_parameter_match``'s docstring) -- both cases must fall
+    through to a model call, never a guess."""
+    monkeypatch.setattr(test_runner, "gateway", _RefusingGateway())
+
+    two_param_rule = _rule(
+        "term.notice_period",
+        parameters=[
+            _parameter(key="notice_days", value_type="duration_days"),
+            _parameter(key="cure_days", value_type="duration_days"),
+        ],
+        test_cases=[_test_case("Ambiguous", expected_outcome="deviation", sample_text="45 days.")],
+    )
+    with_position_rule = _rule(
+        "term.notice_period",
+        positions=[_position()],
+        parameters=[_parameter(key="notice_days", value_type="duration_days")],
+        test_cases=[
+            _test_case(
+                "Needs position judgment", expected_outcome="deviation", sample_text="45 days."
+            )
+        ],
+    )
+
+    assert test_runner.count_required_model_calls([("pb", two_param_rule)]) == 1
+    assert test_runner.count_required_model_calls([("pb", with_position_rule)]) == 1
+
+
 # ---------------------------------------------------------------------------
 # Default mode: one batched model call, mixed pass/fail
 # ---------------------------------------------------------------------------
@@ -533,6 +612,7 @@ def test_format_report_includes_pass_rate_and_failures(monkeypatch: pytest.Monke
                 expected_outcome="deviation",
                 expected_zone="red",
                 sample_text="Liability capped at 12 months of fees.",
+                is_trap=True,
             )
         ],
     )
@@ -545,3 +625,6 @@ def test_format_report_includes_pass_rate_and_failures(monkeypatch: pytest.Monke
     assert "pass rate" in report
     assert "Failures (1)" in report
     assert "mismatch" in report
+    assert "[TRAP]" in report
+    assert summary.by_trap["trap"].total == 1
+    assert summary.by_trap.get("non_trap") is None

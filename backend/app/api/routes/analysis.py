@@ -14,9 +14,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.errors import AppError
 from app.db.base import get_session_factory
 from app.schemas.analysis import AnalysisResult, FlagDTO
 from app.services.contract_analysis import service
+from app.services.contract_analysis.models import VALID_ZONES
 
 router = APIRouter(tags=["analysis"])
 
@@ -46,15 +48,27 @@ async def get_flags(
     session: SessionDep,
     flag_type: str | None = Query(None, description="Filter by flag type"),
     severity: str | None = Query(None, description="Filter by severity"),
+    zone: str | None = Query(None, description="Filter by zone (green, yellow, red)"),
+    rule_key: str | None = Query(None, description="Filter by rule_key"),
 ) -> list[FlagDTO]:
-    """Return flags for a contract, optionally filtered by type or severity."""
-    result = await service.get_analysis(session, contract_id)
-    flags = result.flags
-    if flag_type is not None:
-        flags = [f for f in flags if f.flag_type == flag_type]
-    if severity is not None:
-        flags = [f for f in flags if f.severity == severity]
-    return flags
+    """Return flags for a contract, optionally filtered by type, severity,
+    zone or rule_key. Filters run in SQL (task 1.14 / P2-K), not in Python,
+    and this endpoint never fetches the risk score.
+    """
+    if zone is not None and zone not in VALID_ZONES:
+        raise AppError(
+            422,
+            "invalid_zone",
+            f"zone must be one of {VALID_ZONES}, got {zone!r}",
+        )
+    return await service.list_flags(
+        session,
+        contract_id,
+        flag_type=flag_type,
+        severity=severity,
+        zone=zone,
+        rule_key=rule_key,
+    )
 
 
 @router.get("/analysis/{contract_id}", response_model=AnalysisResult)

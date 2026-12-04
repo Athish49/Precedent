@@ -1,0 +1,15 @@
+{
+  "case_id": "cap_amount_fallback",
+  "prompt_version": "v1",
+  "source": "hand-authored for task 6.2 (not a real captured model output)",
+  "extraction": {
+    "rule_key": "limitation_of_liability.cap_amount",
+    "position": {
+      "match_kind": "fallback",
+      "position_label": "12x fees fallback",
+      "quote": "liability shall not exceed twelve times the fees paid"
+    },
+    "parameters": [],
+    "red_lines": []
+  }
+}
