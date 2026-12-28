@@ -13,6 +13,12 @@ is seed-or-user data and may have zero rows):
    ``context_dimension`` row for ``deal_value_band`` when it exists and is
    well-formed, else falls back to the hardcoded defaults from
    ``playbook_implementation.md`` section 2.2.
+4. ``derive_deal_value_band_from_total_value_amount`` / ``derive_data_sensitivity``
+   — task 7.11 (U4, first two parts): fill ``deal_value_band`` from the
+   extracted ``total_value_amount`` and ``data_sensitivity`` from ``regimes``
+   when the user did not supply them. ``counterparty_tier`` is deliberately
+   left alone here — choosing a source for it is an owner decision (see the
+   implementation plan's task 7.11 and N9).
 
 Contract type itself is no longer classified by a model call here: when the
 uploader does not supply ``contract_type``, ``document_processing/ingest.py``
@@ -23,6 +29,7 @@ gateway call and imports nothing from the Anthropic client package.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -267,3 +274,99 @@ async def derive_deal_value_band(session: AsyncSession, deal_value: float | int 
     dimension = result.scalar_one_or_none()
     boundaries = _band_boundaries_from_dimension(dimension) or _DEFAULT_DEAL_VALUE_BANDS
     return _band_for_value(float(deal_value), boundaries)
+
+
+async def derive_deal_value_band_from_total_value_amount(
+    session: AsyncSession,
+    context: dict[str, Any],
+    total_value_amount: float | int | None,
+) -> str | None:
+    """Derive ``deal_value_band`` from the extracted ``total_value_amount``
+    when the user gave none (task 7.11, U4 first part).
+
+    Returns the band key to add to *context*, or ``None`` when there is
+    nothing to derive. This never overwrites a value the user already
+    supplied: it returns ``None`` (leaving *context* untouched by the
+    caller) whenever *context* already has ``deal_value_band`` or a raw
+    ``deal_value`` — the latter already has its own, higher-priority
+    derivation path via ``derive_deal_value_band`` directly (see
+    ``document_processing/ingest.py``), which this must not race or
+    override.
+
+    The band thresholds are the ones ``derive_deal_value_band`` already
+    reads (``context_dimension`` row for ``deal_value_band`` when it
+    parses cleanly, else the hardcoded defaults) — the same thresholds
+    documented against each band value in the seed authority file
+    (``context_dimensions`` entry for ``deal_value_band``), so no new
+    thresholds are invented here.
+
+    Caution (not resolved here — see this module's 7.11 task report): the
+    band thresholds are defined in terms of *annual* contract value, while
+    ``total_value_amount`` is the contract's *total* value as extracted,
+    which may span a multi-year term or a non-USD currency. This derives
+    the band from the raw total as given, which can over-band a long-term
+    or foreign-currency deal; annualising it is left to the owner.
+    """
+    if context.get("deal_value_band") is not None:
+        return None
+    if context.get("deal_value") is not None:
+        return None
+    if total_value_amount is None:
+        return None
+    try:
+        amount = float(total_value_amount)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(amount) or amount <= 0:
+        return None
+    return await derive_deal_value_band(session, amount)
+
+
+# ---------------------------------------------------------------------------
+# data_sensitivity — explicit mapping from derive_regimes' output (task
+# 7.11, U4 second part).
+# ---------------------------------------------------------------------------
+
+# Deliberately conservative (fail-safe direction, §0 item 10): a regime
+# match only proves the data category the regime itself requires evidence
+# of, never the more severe category one tier up. ``hipaa`` detection
+# requires PHI/business-associate language, so it maps to ``phi``.
+# ``gdpr`` detection requires controller/processor-of-personal-data
+# language, which proves ``personal_data``, not ``special_category`` —
+# special category (GDPR Article 9 sensitive data, e.g. health data of EU
+# data subjects) needs its own evidence and is never inferred from the
+# ``gdpr`` regime alone (seed playbook scenarios use ``data_sensitivity:
+# special_category`` as a condition independent of, and strictly stronger
+# than, plain ``regimes: [gdpr]``).
+_REGIME_DATA_SENSITIVITY: dict[str, str] = {
+    "hipaa": "phi",
+    "gdpr": "personal_data",
+}
+
+# Severity order, most sensitive first, used to pick a single value when
+# more than one regime maps to a data_sensitivity value.
+_DATA_SENSITIVITY_SEVERITY: tuple[str, ...] = ("phi", "special_category", "personal_data", "none")
+
+
+def derive_data_sensitivity(context: dict[str, Any], regimes: list[str] | None) -> str | None:
+    """Derive ``data_sensitivity`` from *regimes* via the explicit mapping
+    table above (task 7.11, U4 second part).
+
+    Returns the value to add to *context*, or ``None`` when there is
+    nothing to derive: a user-typed ``data_sensitivity`` always wins (this
+    returns ``None`` when *context* already has one), and no regimes at
+    all leaves the key absent rather than guessing ``none`` — a missing
+    keyword hit is not evidence that no personal data is processed.
+    """
+    if context.get("data_sensitivity") is not None:
+        return None
+    if not regimes:
+        return None
+
+    mapped = {_REGIME_DATA_SENSITIVITY[r] for r in regimes if r in _REGIME_DATA_SENSITIVITY}
+    if not mapped:
+        return None
+    for candidate in _DATA_SENSITIVITY_SEVERITY:
+        if candidate in mapped:
+            return candidate
+    return None

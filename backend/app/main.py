@@ -1,4 +1,5 @@
 import importlib
+import logging
 import pkgutil
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,7 +12,10 @@ from app.api.errors import AppError, app_error_handler, unhandled_error_handler
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.base import get_session_factory, init_db
+from app.db.repositories import org_profile_repo
 from app.services.document_processing.ingest import sweep_stale
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -27,6 +31,25 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     # process that died mid-ingest before this startup.
     async with session_factory() as session:
         await sweep_stale(session)
+
+    # Seed `org_profile` from OWN_ORG_NAMES once, idempotently (plan R4 item
+    # 1 / U8): only when the row is still absent, so a DB value this never
+    # overwrites. If neither source has a name, own-org party assignment
+    # cannot run, so warn loudly rather than fail silently later.
+    async with session_factory() as session:
+        profile = await org_profile_repo.get_profile(session)
+        if profile is None and settings.own_org_names:
+            await org_profile_repo.upsert_profile(session, list(settings.own_org_names), [])
+            await session.commit()
+            profile = await org_profile_repo.get_profile(session)
+
+        effective_names = await org_profile_repo.effective_own_names(session, settings)
+        if not effective_names:
+            logger.warning(
+                "No own organisation configured: org_profile is empty and "
+                "OWN_ORG_NAMES is unset. Party role assignment cannot "
+                "identify the own-org party until one is set."
+            )
 
     yield
 

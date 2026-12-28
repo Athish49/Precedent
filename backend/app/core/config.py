@@ -1,8 +1,9 @@
 import re
 from functools import lru_cache
+from typing import Annotated
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _SCHEMA_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 _RESERVED_SCHEMAS = frozenset({"public"})
@@ -134,7 +135,7 @@ class Settings(BaseSettings):
         default=300,
         description="Seconds to wait for an Extend run before raising ExtendTimeout.",
     )
-    own_org_names: list[str] = Field(
+    own_org_names: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
         description="Our own organisation's name(s), for party role assignment "
         "(plan section 5.6). Parsed from a comma-separated OWN_ORG_NAMES.",
@@ -144,10 +145,48 @@ class Settings(BaseSettings):
         description="Maximum accepted upload size in megabytes.",
     )
 
+    # ── Review runs (task 2.4 / P1-E) ────────────────────────────────────────
+    review_run_stale_minutes: int = Field(
+        default=30,
+        description="Minutes after which a review_run still 'running' is reported "
+        "as 'failed' at read time (app.db.repositories.review_run_repo.effective_status).",
+    )
+
+    # ── Redlines: N6 insertion gate (task 9.6 / plan §R5) ───────────────────────
+    # Annotated with NoDecode, same as own_org_names below: pydantic-settings'
+    # default env parsing for a list field tries json.loads() on the raw env
+    # string *before* any "mode=before" validator runs, so a plain
+    # comma-separated value (e.g. "assignment,notices") raises a
+    # SettingsError instead of ever reaching the validator. NoDecode skips
+    # that JSON-decode step and hands the validator the raw string.
+    redline_insertion_families: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Per-family allowlist for N6 auto-inserted 'missing clause' "
+        "redlines (app.services.redline.insertion_gate). Empty until the owner "
+        "hand-labels seed/contracts/data/halcyon/missing_expected.yaml and the "
+        "zero-false-insert CI test (tests/unit/test_insertion_gate.py) is a hard "
+        "pass per family. Parsed from a comma-separated REDLINE_INSERTION_FAMILIES.",
+    )
+
     # ── Validation ────────────────────────────────────────────────────────────
     @field_validator("own_org_names", mode="before")
     @classmethod
     def _parse_own_org_names(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("["):
+                # NoDecode skips pydantic-settings' own json.loads(), so a
+                # JSON-array env value (the only form that worked before
+                # NoDecode was added) must be decoded here instead.
+                import json
+
+                return json.loads(stripped)
+            return [name.strip() for name in value.split(",") if name.strip()]
+        return value
+
+    @field_validator("redline_insertion_families", mode="before")
+    @classmethod
+    def _parse_redline_insertion_families(cls, value: object) -> object:
         if isinstance(value, str):
             return [name.strip() for name in value.split(",") if name.strip()]
         return value

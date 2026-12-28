@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,10 @@ from app.core.llm.errors import LLMError
 from app.core.llm.registry import get_model_for_task, get_temperature_for_task
 from tests.fake_llm import FakeLLMGateway
 
+# Task 3.10 / P2-E: _build_client now caches module-level, keyed by API
+# key. Every test here resets the cache first/after so one test's cached
+# client (or lack of one) never leaks into the next.
+
 # ---------------------------------------------------------------------------
 # Shared Pydantic model used across tests
 # ---------------------------------------------------------------------------
@@ -21,6 +26,13 @@ from tests.fake_llm import FakeLLMGateway
 class _ClauseResult(BaseModel):
     clause_type: str
     risk_level: int
+
+
+@pytest.fixture(autouse=True)
+def _reset_client_cache():
+    gw_module.reset_client_cache()
+    yield
+    gw_module.reset_client_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +267,69 @@ class TestGatewayCallStructured:
         call_kwargs = mock_client.beta.messages.parse.call_args.kwargs
         assert call_kwargs.get("temperature") == 0.0
 
+    def test_usage_log_includes_cache_token_fields(self, caplog) -> None:
+        """Task 3.12 / P2-F: cache_creation_input_tokens/cache_read_input_tokens
+        are logged via getattr(..., 0) -- present here with real values."""
+        import logging
+
+        expected = _ClauseResult(clause_type="liability", risk_level=5)
+        mock_response = _make_parsed_response(expected)
+        mock_response.usage.cache_creation_input_tokens = 123
+        mock_response.usage.cache_read_input_tokens = 456
+
+        with patch.object(gw_module, "_build_client") as mock_build:
+            mock_client = MagicMock()
+            mock_client.beta.messages.parse.return_value = mock_response
+            mock_build.return_value = mock_client
+
+            with caplog.at_level(logging.DEBUG, logger=gw_module.logger.name):
+                gw_module.call_structured(
+                    "clause_analysis",
+                    [{"role": "user", "content": "Analyse."}],
+                    _ClauseResult,
+                )
+
+        assert any(
+            "cache_creation_input_tokens=123" in r.getMessage()
+            and "cache_read_input_tokens=456" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_usage_log_defaults_cache_fields_to_zero_when_absent(self, caplog) -> None:
+        """A usage object with no cache fields at all (an older mock, or an
+        API response shape that doesn't carry them) must never raise --
+        getattr(..., 0) logs 0 instead."""
+        import logging
+
+        expected = _ClauseResult(clause_type="liability", risk_level=5)
+        mock_response = _make_parsed_response(expected)
+        # _make_parsed_response's usage is a MagicMock, which would return
+        # another MagicMock (not 0) for any unset attribute access -- use a
+        # bare object with only input/output tokens set, so an unguarded
+        # access would raise AttributeError instead of silently "working".
+        usage = type("Usage", (), {})()
+        usage.input_tokens = 10
+        usage.output_tokens = 20
+        mock_response.usage = usage
+
+        with patch.object(gw_module, "_build_client") as mock_build:
+            mock_client = MagicMock()
+            mock_client.beta.messages.parse.return_value = mock_response
+            mock_build.return_value = mock_client
+
+            with caplog.at_level(logging.DEBUG, logger=gw_module.logger.name):
+                gw_module.call_structured(
+                    "clause_analysis",
+                    [{"role": "user", "content": "Analyse."}],
+                    _ClauseResult,
+                )
+
+        assert any(
+            "cache_creation_input_tokens=0" in r.getMessage()
+            and "cache_read_input_tokens=0" in r.getMessage()
+            for r in caplog.records
+        )
+
     def test_temperature_absent_for_creative_task(self) -> None:
         expected = _ClauseResult(clause_type="liability", risk_level=5)
         mock_response = _make_parsed_response(expected)
@@ -333,3 +408,92 @@ class TestGatewayCallText:
                     "contract_summary",
                     [{"role": "user", "content": "Summarise."}],
                 )
+
+
+# ---------------------------------------------------------------------------
+# Task 3.10 / P2-E: _build_client caches module-level, keyed by API key.
+# ---------------------------------------------------------------------------
+
+
+class TestBuildClientCaching:
+    def test_client_built_once_across_multiple_calls(self) -> None:
+        settings = MagicMock(anthropic_api_key="sk-test-key-1")
+        with (
+            patch.object(gw_module, "get_settings", return_value=settings),
+            patch.object(gw_module, "anthropic") as mock_anthropic_module,
+        ):
+            mock_anthropic_module.Anthropic.return_value = MagicMock(name="client")
+
+            client1 = gw_module._build_client()
+            client2 = gw_module._build_client()
+            client3 = gw_module._build_client()
+
+        assert client1 is client2 is client3
+        mock_anthropic_module.Anthropic.assert_called_once_with(api_key="sk-test-key-1")
+
+    def test_different_api_keys_get_different_clients(self) -> None:
+        with patch.object(gw_module, "anthropic") as mock_anthropic_module:
+            mock_anthropic_module.Anthropic.side_effect = lambda api_key: MagicMock(
+                name=f"client-{api_key}"
+            )
+
+            with patch.object(
+                gw_module, "get_settings", return_value=MagicMock(anthropic_api_key="key-a")
+            ):
+                client_a = gw_module._build_client()
+            with patch.object(
+                gw_module, "get_settings", return_value=MagicMock(anthropic_api_key="key-b")
+            ):
+                client_b = gw_module._build_client()
+
+        assert client_a is not client_b
+        assert mock_anthropic_module.Anthropic.call_count == 2
+
+    def test_reset_client_cache_forces_rebuild(self) -> None:
+        settings = MagicMock(anthropic_api_key="sk-test-key-2")
+        with (
+            patch.object(gw_module, "get_settings", return_value=settings),
+            patch.object(gw_module, "anthropic") as mock_anthropic_module,
+        ):
+            mock_anthropic_module.Anthropic.side_effect = lambda api_key: MagicMock()
+
+            gw_module._build_client()
+            gw_module.reset_client_cache()
+            gw_module._build_client()
+
+        assert mock_anthropic_module.Anthropic.call_count == 2
+
+    def test_concurrent_callers_still_build_only_once(self) -> None:
+        """Phase 2 of generate_for_flags can call _build_client from up to
+        3 threads on the very first burst, before anything has populated
+        the cache. The lock + double-checked read must still converge on
+        one client, not one per racing thread. A small sleep inside the
+        (lock-held) construction widens the race window so a missing lock
+        would show up as call_count > 1, not pass by accident."""
+        import time
+
+        settings = MagicMock(anthropic_api_key="sk-test-key-3")
+
+        def _slow_construct(api_key: str) -> MagicMock:
+            time.sleep(0.05)
+            return MagicMock()
+
+        with (
+            patch.object(gw_module, "get_settings", return_value=settings),
+            patch.object(gw_module, "anthropic") as mock_anthropic_module,
+        ):
+            mock_anthropic_module.Anthropic.side_effect = _slow_construct
+
+            results: list[Any] = [None, None, None]
+
+            def _call(i: int) -> None:
+                results[i] = gw_module._build_client()
+
+            threads = [threading.Thread(target=_call, args=(i,)) for i in range(3)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        assert mock_anthropic_module.Anthropic.call_count == 1
+        assert results[0] is results[1] is results[2]

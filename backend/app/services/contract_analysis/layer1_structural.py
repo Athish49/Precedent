@@ -662,10 +662,39 @@ def _red_line_flag(
     clause: object,
     red_line: RedLineResponse,
     scope: str,
-    m: re.Match,
+    matches: list[re.Match],
     rule: ResolvedRule | None,
 ) -> AnalysisFlag:
+    """One flag for every match of *red_line* against *clause* (task 1.1 /
+    X0): previously this built one flag per ``re.Match``, which meant two
+    occurrences of the same red line in one clause produced two rows with
+    the same ``(analysis_run_id, clause_key, rule_key, red_line_id)`` --
+    exactly the collision ``uq_flag_run_dedup_key`` (migration M1) now
+    forbids. The first match's offsets/text stay the flag's own
+    ``char_start``/``char_end``/``matched_text`` for backward compatibility;
+    every match (including the first) is also recorded in
+    ``detail["spans"]`` when there is more than one, so no occurrence is
+    lost.
+    """
     text = clause.text  # type: ignore[attr-defined]
+    char_start = clause.char_start  # type: ignore[attr-defined]
+    first = matches[0]
+    detail: dict[str, object] = {
+        "red_line_key": red_line.key,
+        "red_line_scope": scope,
+        "action": red_line.action,
+        "matched_text": text[first.start() : first.end()],
+        "clause_excerpt": text[max(0, first.start() - 50) : first.end() + 50],
+    }
+    if len(matches) > 1:
+        detail["spans"] = [
+            {
+                "char_start": char_start + m.start(),
+                "char_end": char_start + m.end(),
+                "matched_text": text[m.start() : m.end()],
+            }
+            for m in matches
+        ]
     return AnalysisFlag(
         contract_id=contract_id,
         flag_type="prohibited",
@@ -673,15 +702,9 @@ def _red_line_flag(
         source="deterministic",
         clause_type=clause.clause_type,  # type: ignore[attr-defined]
         clause_id=clause.id,  # type: ignore[attr-defined]
-        char_start=clause.char_start + m.start(),  # type: ignore[attr-defined]
-        char_end=clause.char_start + m.end(),  # type: ignore[attr-defined]
-        detail={
-            "red_line_key": red_line.key,
-            "red_line_scope": scope,
-            "action": red_line.action,
-            "matched_text": text[m.start() : m.end()],
-            "clause_excerpt": text[max(0, m.start() - 50) : m.end() + 50],
-        },
+        char_start=char_start + first.start(),
+        char_end=char_start + first.end(),
+        detail=detail,
         matched_rule_id=rule.id if rule is not None else None,
         rule_key=rule.rule_key if rule is not None else None,
         zone="red",
@@ -747,13 +770,22 @@ def _check_red_lines(
                 if red_line.id in seen:
                     continue
                 seen.add(red_line.id)
-                for m in _find_red_line_matches(clause.text, red_line):
-                    flags.append(_red_line_flag(contract_id, clause, red_line, "rule", m, rule))
+                matches = _find_red_line_matches(clause.text, red_line)
+                if matches:
+                    flags.append(
+                        _red_line_flag(contract_id, clause, red_line, "rule", matches, rule)
+                    )
 
         for scope, red_line in scope_wide:
             if red_line.id in seen:
                 continue
             seen.add(red_line.id)
-            for m in _find_red_line_matches(clause.text, red_line):
-                flags.append(_red_line_flag(contract_id, clause, red_line, scope, m, None))
+            matches = _find_red_line_matches(clause.text, red_line)
+            if matches:
+                flags.append(_red_line_flag(contract_id, clause, red_line, scope, matches, None))
     return flags
+
+
+# Public alias (task 8.1 / U5): other pillars need the red-line matcher
+# without importing a name that looks private.
+find_red_line_matches = _find_red_line_matches

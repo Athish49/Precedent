@@ -2614,6 +2614,7 @@ rules:
           claimed under the data breach super-cap arising from the same
           event.
         internal_note: Confirm with the CFO that the 3x cap is consistent with the $10M cyber and technology errors and omissions aggregate before offering.
+        parameter_values: {regulatory_penalty_indemnity_cap_months: 3}
       - kind: fallback
         rung: 2
         label: Stand-alone cap at 5 times annual Fees, never above $5M
@@ -2635,6 +2636,7 @@ rules:
           indemnity for a given event shall be offset against any amount
           payable under the data breach super-cap for that same event.
         internal_note: Requires sign-off from both general counsel and the CFO, consistent with the data breach super-cap's own $5M outer limit.
+        parameter_values: {regulatory_penalty_indemnity_cap_months: 5}
       - kind: acceptable_variant
         label: Indemnity expressed as reimbursement rather than indemnification
         zone: green

@@ -20,15 +20,24 @@ Adds:
     ``contract_analysis/models.py::VALID_ZONES``, task 1.0). Backfilled from
     ``severity`` first (same mapping as 020's own backfill) for any flag
     that still has a NULL zone.
-  - A uniqueness guard on ``(analysis_run_id, clause_key, rule_key,
-    red_line_id)``. This project's target Postgres version is not pinned in
-    ``pyproject.toml`` or any compose/CI file found in this repo, so rather
-    than assume PG15+ (required for ``NULLS NOT DISTINCT``), this migration
-    uses a portable ``COALESCE``-based unique index instead, which works on
-    any supported Postgres version: each nullable column in the tuple is
-    coalesced to a fixed sentinel UUID before indexing, so two rows that are
-    NULL in the same column are still treated as duplicates of each other
-    (matching the intent of NULLS NOT DISTINCT) without requiring it.
+  - A plain (non-unique) index on ``(analysis_run_id, clause_key, rule_key,
+    red_line_id)``, named ``uq_flag_run_clause_rule_redline`` for historical
+    continuity with migration 027's own ``drop_index`` call by that name --
+    the name is legacy, the index itself is NOT a uniqueness guard. It was
+    originally written as a ``COALESCE``-based *unique* index (portable
+    without assuming PG15+'s ``NULLS NOT DISTINCT``), but real production
+    data was found to violate that uniqueness: Layer 2's free-text findings
+    (``flag_type IN ('high_risk','vague',...)`` with no attached playbook
+    rule) always have ``rule_key IS NULL AND red_line_id IS NULL``, and nothing
+    in ``clause_key`` (itself unbackfilled by 020 -- every legacy row reads
+    as the placeholder ``'contract'``) distinguishes two genuinely different
+    findings on the same clause from each other. A unique index here would
+    make this migration itself fail against real data (confirmed directly),
+    and would make migration 027's later dedup step the thing silently
+    deciding which of two distinct findings survives. Left as a plain index
+    (still useful for the query patterns it was built for) until migration
+    027 lands a real, content-aware dedup key; see that migration's own
+    docstring for the full account.
   - ``risk_score.analysis_run_id`` NOT NULL UNIQUE.
   - FKs: ``flag.matched_rule_id`` -> ``playbook_rule.id`` (SET NULL, not
     previously constrained), ``flag.review_run_id`` -> ``review_run.id``
@@ -169,7 +178,7 @@ def upgrade() -> None:
             sa.text(f"COALESCE(rule_key, '{_NULL_SENTINEL}')"),
             sa.text(f"COALESCE(red_line_id, '{_NULL_SENTINEL}'::uuid)"),
         ],
-        unique=True,
+        unique=False,
     )
 
     op.create_index("ix_flag_run_zone", "flag", ["analysis_run_id", "zone"])

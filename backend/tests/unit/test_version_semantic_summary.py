@@ -1,17 +1,18 @@
-"""Unit tests for T-091: Version Semantic Summary workflow and route."""
+"""Unit tests for the Version Semantic Summary workflow and route, updated
+for §R2's `clauses`/`match_method`/`summary_counts` response shape
+(task 9.1; replaces `clause_diffs`/`global_changes`)."""
 
 from __future__ import annotations
 
 import uuid
-from dataclasses import asdict
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.api.routes.versions import _get_session
 from app.main import app
-from app.workflows.version_comparison import ClauseDiff, VersionDiffResult
+from app.workflows.version_comparison import ClauseComparison, ClauseSnapshot, VersionDiffResult
 from app.workflows.version_semantic_summary import SemanticSummaryResult
 
 mock_session = AsyncMock()
@@ -21,13 +22,37 @@ async def _mock_get_session():
     yield mock_session
 
 
-app.dependency_overrides[_get_session] = _mock_get_session
-
 client = TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture(autouse=True)
+def _override_get_session():
+    app.dependency_overrides[_get_session] = _mock_get_session
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(_get_session, None)
+
 
 _CONTRACT_ID = uuid.uuid4()
 _V_A = uuid.uuid4()
 _V_B = uuid.uuid4()
+
+
+def _snapshot(clause_type: str, heading: str, ordinal: int) -> ClauseSnapshot:
+    return ClauseSnapshot(
+        clause_id=uuid.uuid4(),
+        clause_type=clause_type,
+        heading_text=heading,
+        title=None,
+        section_number=None,
+        ordinal=ordinal,
+        level=1,
+        text="some clause text",
+        char_start=0,
+        char_end=100,
+    )
+
 
 _fake_result = VersionDiffResult(
     contract_id=_CONTRACT_ID,
@@ -35,15 +60,15 @@ _fake_result = VersionDiffResult(
     v_b=_V_B,
     v_a_number=1,
     v_b_number=2,
-    clause_diffs=[
-        ClauseDiff(
-            clause_id=uuid.uuid4(),
-            clause_type="indemnification",
-            heading_text="Indemnification",
-            ordinal=1,
-            char_start=0,
-            char_end=100,
-            change_type="modified",
+    clauses=[
+        ClauseComparison(
+            clause_key=uuid.uuid4(),
+            change="modified",
+            renumbered=False,
+            old=_snapshot("indemnification", "Indemnification", 1),
+            new=_snapshot("indemnification", "Indemnification", 1),
+            parent_key=None,
+            level=1,
             changes=[
                 {
                     "op": "delete",
@@ -55,30 +80,33 @@ _fake_result = VersionDiffResult(
                 }
             ],
         ),
-        ClauseDiff(
-            clause_id=uuid.uuid4(),
-            clause_type="payment",
-            heading_text="Payment",
-            ordinal=2,
-            char_start=100,
-            char_end=200,
-            change_type="unchanged",
+        ClauseComparison(
+            clause_key=uuid.uuid4(),
+            change="unchanged",
+            renumbered=False,
+            old=_snapshot("payment", "Payment", 2),
+            new=_snapshot("payment", "Payment", 2),
+            parent_key=None,
+            level=1,
             changes=[],
         ),
     ],
-    global_changes=[],
+    match_method="clause_key",
+    summary_counts={"modified": 1, "unchanged": 1},
 )
 
 
 @pytest.mark.asyncio
 async def test_summarize_diff_calls_llm() -> None:
-    """summarize_diff() calls compare_versions and gateway.call_text, returns SemanticSummaryResult."""
-    with patch(
-        "app.workflows.version_semantic_summary.compare_versions",
-        new_callable=AsyncMock,
-    ) as mock_diff, patch(
-        "app.workflows.version_semantic_summary.gateway.call_text"
-    ) as mock_llm:
+    """summarize_diff() calls compare_versions and gateway.call_text, returns
+    SemanticSummaryResult."""
+    with (
+        patch(
+            "app.workflows.version_semantic_summary.compare_versions",
+            new_callable=AsyncMock,
+        ) as mock_diff,
+        patch("app.workflows.version_semantic_summary.gateway.call_text") as mock_llm,
+    ):
         mock_diff.return_value = _fake_result
         mock_llm.return_value = "Version 2 adds new indemnification obligations."
 
@@ -103,48 +131,70 @@ async def test_modified_clause_types_extracted_correctly() -> None:
         v_b=_V_B,
         v_a_number=1,
         v_b_number=2,
-        clause_diffs=[
-            ClauseDiff(
-                clause_id=uuid.uuid4(),
-                clause_type="warranty",
-                heading_text="Warranty",
-                ordinal=1,
-                char_start=0,
-                char_end=50,
-                change_type="modified",
-                changes=[{"op": "insert", "text": "new", "old_start": -1, "old_end": -1, "new_start": 0, "new_end": 3}],
+        clauses=[
+            ClauseComparison(
+                clause_key=uuid.uuid4(),
+                change="modified",
+                renumbered=False,
+                old=_snapshot("warranty", "Warranty", 1),
+                new=_snapshot("warranty", "Warranty", 1),
+                parent_key=None,
+                level=1,
+                changes=[
+                    {
+                        "op": "insert",
+                        "text": "new",
+                        "old_start": -1,
+                        "old_end": -1,
+                        "new_start": 0,
+                        "new_end": 3,
+                    }
+                ],
             ),
-            ClauseDiff(
-                clause_id=uuid.uuid4(),
-                clause_type="indemnification",
-                heading_text="Indemnification",
-                ordinal=2,
-                char_start=50,
-                char_end=100,
-                change_type="modified",
-                changes=[{"op": "delete", "text": "old", "old_start": 50, "old_end": 53, "new_start": -1, "new_end": -1}],
+            ClauseComparison(
+                clause_key=uuid.uuid4(),
+                change="modified",
+                renumbered=False,
+                old=_snapshot("indemnification", "Indemnification", 2),
+                new=_snapshot("indemnification", "Indemnification", 2),
+                parent_key=None,
+                level=1,
+                changes=[
+                    {
+                        "op": "delete",
+                        "text": "old",
+                        "old_start": 50,
+                        "old_end": 53,
+                        "new_start": -1,
+                        "new_end": -1,
+                    }
+                ],
             ),
-            ClauseDiff(
-                clause_id=uuid.uuid4(),
-                clause_type="warranty",
-                heading_text="Warranty 2",
-                ordinal=3,
-                char_start=100,
-                char_end=150,
-                change_type="modified",
+            ClauseComparison(
+                clause_key=uuid.uuid4(),
+                change="modified",
+                renumbered=False,
+                old=_snapshot("warranty", "Warranty 2", 3),
+                new=_snapshot("warranty", "Warranty 2", 3),
+                parent_key=None,
+                level=1,
                 changes=[],
             ),
         ],
-        global_changes=[],
+        match_method="clause_key",
+        summary_counts={"modified": 3},
     )
 
-    with patch(
-        "app.workflows.version_semantic_summary.compare_versions",
-        new_callable=AsyncMock,
-        return_value=multi_modified,
-    ), patch(
-        "app.workflows.version_semantic_summary.gateway.call_text",
-        return_value="Summary text.",
+    with (
+        patch(
+            "app.workflows.version_semantic_summary.compare_versions",
+            new_callable=AsyncMock,
+            return_value=multi_modified,
+        ),
+        patch(
+            "app.workflows.version_semantic_summary.gateway.call_text",
+            return_value="Summary text.",
+        ),
     ):
         from app.workflows.version_semantic_summary import summarize_diff
 
@@ -154,36 +204,85 @@ async def test_modified_clause_types_extracted_correctly() -> None:
 
 
 @pytest.mark.asyncio
+async def test_deleted_clause_counts_as_noteworthy() -> None:
+    """A wholly deleted clause is surfaced in modified_clause_types too
+    (fail-safe: a removed obligation/protection is at least as significant
+    as an edited one)."""
+    with_deletion = VersionDiffResult(
+        contract_id=_CONTRACT_ID,
+        v_a=_V_A,
+        v_b=_V_B,
+        v_a_number=1,
+        v_b_number=2,
+        clauses=[
+            ClauseComparison(
+                clause_key=uuid.uuid4(),
+                change="deleted",
+                renumbered=False,
+                old=_snapshot("liability", "Liability Cap", 1),
+                new=None,
+                parent_key=None,
+                level=1,
+                changes=[],
+            ),
+        ],
+        match_method="clause_key",
+        summary_counts={"deleted": 1},
+    )
+
+    with (
+        patch(
+            "app.workflows.version_semantic_summary.compare_versions",
+            new_callable=AsyncMock,
+            return_value=with_deletion,
+        ),
+        patch(
+            "app.workflows.version_semantic_summary.gateway.call_text",
+            return_value="Summary text.",
+        ),
+    ):
+        from app.workflows.version_semantic_summary import summarize_diff
+
+        result = await summarize_diff(mock_session, _CONTRACT_ID, _V_A, _V_B)
+
+        assert result.modified_clause_types == ["liability"]
+
+
+@pytest.mark.asyncio
 async def test_no_modified_clauses_still_produces_summary() -> None:
-    """When no clauses are modified, summary is still produced."""
+    """When no clauses are modified or deleted, summary is still produced."""
     no_changes = VersionDiffResult(
         contract_id=_CONTRACT_ID,
         v_a=_V_A,
         v_b=_V_B,
         v_a_number=1,
         v_b_number=2,
-        clause_diffs=[
-            ClauseDiff(
-                clause_id=uuid.uuid4(),
-                clause_type="payment",
-                heading_text="Payment",
-                ordinal=1,
-                char_start=0,
-                char_end=100,
-                change_type="unchanged",
+        clauses=[
+            ClauseComparison(
+                clause_key=uuid.uuid4(),
+                change="unchanged",
+                renumbered=False,
+                old=_snapshot("payment", "Payment", 1),
+                new=_snapshot("payment", "Payment", 1),
+                parent_key=None,
+                level=1,
                 changes=[],
             ),
         ],
-        global_changes=[],
+        match_method="clause_key",
+        summary_counts={"unchanged": 1},
     )
 
-    with patch(
-        "app.workflows.version_semantic_summary.compare_versions",
-        new_callable=AsyncMock,
-        return_value=no_changes,
-    ), patch(
-        "app.workflows.version_semantic_summary.gateway.call_text",
-        return_value="No substantive changes detected.",
+    with (
+        patch(
+            "app.workflows.version_semantic_summary.compare_versions",
+            new_callable=AsyncMock,
+            return_value=no_changes,
+        ),
+        patch(
+            "app.workflows.version_semantic_summary.gateway.call_text",
+            return_value="No substantive changes detected.",
+        ),
     ):
         from app.workflows.version_semantic_summary import summarize_diff
 

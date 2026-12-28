@@ -19,6 +19,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -28,6 +29,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -240,6 +242,35 @@ class RulePosition(Base):
     (``playbook_plan.md`` section 3.5)."""
 
     __tablename__ = "rule_position"
+    __table_args__ = (
+        # Added by migration 033 (task 8.6; plan U7). ``kind``/``zone``
+        # vocabularies match ``RulePositionCreate``/``RulePositionInput``
+        # (``app/schemas/playbook.py``) and ``ck_flag_zone`` (migration 021).
+        CheckConstraint(
+            "kind IN ('preferred', 'fallback', 'acceptable_variant')",
+            name="ck_rule_position_kind",
+        ),
+        CheckConstraint(
+            "zone IN ('green', 'yellow', 'red')",
+            name="ck_rule_position_zone",
+        ),
+        # At most one "the" preferred position per rule.
+        Index(
+            "ux_rule_position_one_preferred_per_rule",
+            "rule_id",
+            unique=True,
+            postgresql_where=text("kind = 'preferred'"),
+        ),
+        # At most one row per ladder rung per rule (acceptable-variant rows
+        # carry no rung and are unaffected).
+        Index(
+            "ux_rule_position_one_per_rung",
+            "rule_id",
+            "rung",
+            unique=True,
+            postgresql_where=text("rung IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     rule_id: Mapped[uuid.UUID] = mapped_column(
@@ -261,6 +292,16 @@ class RulePosition(Base):
     conditions: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     give_get: Mapped[str | None] = mapped_column(Text, nullable=True)
     internal_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Added by migration 034 (task 8.7; plan U9). `{param_key: value}` for
+    # the rung's single extracted parameter value, e.g.
+    # `{"cure_period_days": 30}`. Populated at seed time only for a rule
+    # with exactly one parameter, where `parse_parameter_value` reads
+    # exactly one unambiguous value out of this rung's `language` and
+    # `zone_for_parameter` zones that value to this row's own declared
+    # `zone`; left null otherwise (a parameter rule's language the parser
+    # can't read cleanly, a multi-parameter rule, or a value that zones
+    # somewhere other than what this rung declares).
+    parameter_values: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

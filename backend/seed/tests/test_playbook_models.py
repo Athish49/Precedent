@@ -646,3 +646,33 @@ def test_text_heuristics() -> None:
     assert mentions_number("a credit of 10% of the monthly Fees")
     assert not mentions_number("as required by 45 C.F.R. 164.504 and Section 5.2 of this Agreement")
     assert not mentions_number("This Agreement is governed by the laws of the State of Delaware.")
+
+
+def test_position_accepts_parameter_values() -> None:
+    """Task 8.7 / plan U9: the seed ``Position`` model accepts an optional
+    ``parameter_values`` field (``{param_key: value}``), passed through to
+    ``rule_position.parameter_values`` by the loader."""
+    position = models.Position.model_validate(
+        {
+            "kind": "preferred",
+            "label": "Preferred",
+            "zone": "green",
+            "summary": "The preferred position.",
+            "language": "Thirty (30) days.",
+            "parameter_values": {"cure_period_days": 30},
+        }
+    )
+    assert position.parameter_values == {"cure_period_days": 30}
+
+
+def test_position_parameter_values_defaults_to_none() -> None:
+    position = models.Position.model_validate(
+        {
+            "kind": "preferred",
+            "label": "Preferred",
+            "zone": "green",
+            "summary": "The preferred position.",
+            "language": "Thirty (30) days.",
+        }
+    )
+    assert position.parameter_values is None

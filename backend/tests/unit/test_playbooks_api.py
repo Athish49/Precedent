@@ -6,7 +6,7 @@ All DB calls are mocked via dependency override — no real database.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,7 +19,7 @@ from app.main import app
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
-_NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+_NOW = datetime(2026, 1, 1, tzinfo=UTC)
 _PB_ID = uuid.uuid4()
 _RULE_ID = uuid.uuid4()
 
@@ -112,9 +112,17 @@ async def _mock_get_session():
     yield mock_session
 
 
-app.dependency_overrides[_get_session] = _mock_get_session
-
 client = TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture(autouse=True)
+def _override_get_session():
+    app.dependency_overrides[_get_session] = _mock_get_session
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(_get_session, None)
+
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -411,18 +419,37 @@ def test_create_rule_with_inline_positions_and_red_lines() -> None:
             json={
                 "clause_type": "indemnification",
                 "positions": [
-                    {"id": str(uuid.uuid4()), "kind": "preferred", "rung": 0,
-                     "label": "Preferred", "language": "Mutual indemnity.", "zone": "green"},
-                    {"kind": "fallback", "rung": 1, "label": "Fallback 1",
-                     "language": "Capped indemnity.", "zone": "yellow"},
-                    {"kind": "acceptable_variant", "label": "Variant 1",
-                     "language": "Each party indemnifies the other.", "zone": "green"},
+                    {
+                        "id": str(uuid.uuid4()),
+                        "kind": "preferred",
+                        "rung": 0,
+                        "label": "Preferred",
+                        "language": "Mutual indemnity.",
+                        "zone": "green",
+                    },
+                    {
+                        "kind": "fallback",
+                        "rung": 1,
+                        "label": "Fallback 1",
+                        "language": "Capped indemnity.",
+                        "zone": "yellow",
+                        "approver_role_id": str(uuid.uuid4()),
+                    },
+                    {
+                        "kind": "acceptable_variant",
+                        "label": "Variant 1",
+                        "language": "Each party indemnifies the other.",
+                        "zone": "green",
+                    },
                 ],
                 "red_lines": [
-                    {"key": "no-unlimited", "description": "No unlimited indemnity.",
-                     "condition_type": "phrase",
-                     "condition": {"any": ["unlimited indemnity"], "negation_guard": True},
-                     "action": "block"},
+                    {
+                        "key": "no-unlimited",
+                        "description": "No unlimited indemnity.",
+                        "condition_type": "phrase",
+                        "condition": {"any": ["unlimited indemnity"], "negation_guard": True},
+                        "action": "block",
+                    },
                 ],
             },
         )
@@ -527,8 +554,14 @@ def test_update_rule_syncs_positions() -> None:
             f"/api/playbooks/rules/{_RULE_ID}",
             json={
                 "positions": [
-                    {"id": str(existing_position_id), "kind": "preferred", "rung": 0,
-                     "label": "Preferred", "language": "Revised.", "zone": "green"},
+                    {
+                        "id": str(existing_position_id),
+                        "kind": "preferred",
+                        "rung": 0,
+                        "label": "Preferred",
+                        "language": "Revised.",
+                        "zone": "green",
+                    },
                 ]
             },
         )
@@ -538,6 +571,73 @@ def test_update_rule_syncs_positions() -> None:
     assert positions[0]["id"] == existing_position_id
     assert positions[0]["language"] == "Revised."
     mock_sync_rl.assert_not_called()  # red_lines omitted → untouched
+
+
+def test_update_rule_positions_yellow_without_approver_rejected() -> None:
+    """Task 8.6 / plan U7: a 'yellow' position needs an approver_role_id,
+    checked the same way on the PATCH-rule positions sync as on the
+    dedicated position-create endpoint."""
+    rule = _make_rule()
+
+    with (
+        patch("app.db.repositories.playbook_repo.get_rule", new=AsyncMock(return_value=rule)),
+        patch("app.db.repositories.playbook_repo.update_rule", new=AsyncMock(return_value=rule)),
+        patch(
+            "app.db.repositories.playbook_repo.sync_rule_positions", new=AsyncMock()
+        ) as mock_sync_pos,
+    ):
+        response = client.patch(
+            f"/api/playbooks/rules/{_RULE_ID}",
+            json={
+                "positions": [
+                    {
+                        "kind": "acceptable_variant",
+                        "label": "Variant",
+                        "language": "...",
+                        "zone": "yellow",
+                    },
+                ]
+            },
+        )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "yellow_position_needs_approver"
+    mock_sync_pos.assert_not_called()
+
+
+def test_update_rule_positions_fallback_on_non_negotiable_rejected() -> None:
+    """A rule whose PATCH sets negotiable=False may not also carry a
+    'fallback' position in the same positions sync."""
+    rule = _make_rule()
+    # update_rule applies kwargs (including negotiable=False) in place and
+    # returns the mutated row; the mock stands in for that mutation since it
+    # does not run the real repo function.
+    rule.negotiable = False
+
+    with (
+        patch("app.db.repositories.playbook_repo.get_rule", new=AsyncMock(return_value=rule)),
+        patch("app.db.repositories.playbook_repo.update_rule", new=AsyncMock(return_value=rule)),
+        patch(
+            "app.db.repositories.playbook_repo.sync_rule_positions", new=AsyncMock()
+        ) as mock_sync_pos,
+    ):
+        response = client.patch(
+            f"/api/playbooks/rules/{_RULE_ID}",
+            json={
+                "negotiable": False,
+                "positions": [
+                    {
+                        "kind": "fallback",
+                        "rung": 1,
+                        "label": "Fallback 1",
+                        "language": "...",
+                        "zone": "green",
+                    },
+                ],
+            },
+        )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "non_negotiable_rule_has_fallback"
+    mock_sync_pos.assert_not_called()
 
 
 # ── Rule delete ───────────────────────────────────────────────────────────────

@@ -6,6 +6,8 @@ one ``IngestResult``. No database, storage or network import.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from app.services.document_processing.canonical import build_canonical
 from app.services.document_processing.clause_typing import FamilyIndex, type_clause
 from app.services.document_processing.fields import REGISTRY
@@ -21,6 +23,7 @@ from app.services.document_processing.mapping import (
 from app.services.document_processing.parties import assign_roles
 from app.services.document_processing.sections import segment
 from app.services.document_processing.types import ClauseDraft, IngestResult
+from app.services.redline.glossary import defined_terms as _find_defined_terms
 
 _MIN_TEXT_CHARS = 200
 
@@ -83,6 +86,22 @@ def build_result(
             else None
         )
         typed = type_clause(draft, hint_family, family_index, parent=parent)
+
+        # Task 7.10 (plan §U3, optional): persist a copy of N2's
+        # on-the-fly defined-terms extraction at ingest time, once per
+        # clause. This is purely a cache -- the live `glossary
+        # .defined_terms` call generation uses (validators.py/generate.py,
+        # via N2) is unchanged and remains the correctness-guaranteeing
+        # source of truth; nothing here is read back by that path.
+        terms = _find_defined_terms(typed.text)
+        if terms:
+            typed = replace(
+                typed,
+                defined_terms=tuple(
+                    (term, span[0], span[1]) for term, span in terms.items()
+                ),
+            )
+
         typed_by_ordinal[typed.ordinal] = typed
         typed_clauses.append(typed)
 

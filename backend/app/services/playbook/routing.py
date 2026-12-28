@@ -196,6 +196,15 @@ def merge_rule_strictness(winning: ResolvedRule, candidate: Any) -> tuple[Resolv
     if getattr(candidate, "negotiable", None) is False and winning.negotiable is not False:
         updates["negotiable"] = False
         tightened.append("negotiable")
+        # A non-negotiable rule carries no fallback positions to offer (U7,
+        # task 8.6, mirrored at write time in
+        # ``playbook/versions.py::_validate_position_write``): downgrading
+        # ``negotiable`` here must not leave stale ``fallback`` rows behind
+        # for the ladder walk (``redline/ladder.py``) to still offer.
+        winning_positions = winning.positions or []
+        if any(p.kind == "fallback" for p in winning_positions):
+            updates["positions"] = [p for p in winning_positions if p.kind != "fallback"]
+            tightened.append("positions")
 
     if getattr(candidate, "required", None) and not winning.required:
         updates["required"] = True
@@ -391,6 +400,135 @@ async def resolve(
         applied_playbook_keys=applied_playbook_keys,
         context_notices=context_notices,
     )
+
+
+# ---------------------------------------------------------------------------
+# Pinned resolution (task 8.1 / U5)
+# ---------------------------------------------------------------------------
+
+
+async def resolve_pinned(
+    session: AsyncSession,
+    version_ids: list[uuid.UUID],
+    context: dict[str, Any] | None = None,
+) -> ResolveResponse:
+    """Resolve and merge rules from exactly the given playbook versions.
+
+    Same merge as :func:`resolve` (precedence order, tie-break by playbook
+    ``key``, step-5/6 claim-then-filter, ``merge_rule_strictness`` for a
+    looser lower-precedence candidate, ``context_notices`` for a rule kept
+    despite missing context) but *version_ids* is the complete input — each
+    playbook's ``current_version_id`` is never consulted, so a playbook that
+    has since published a newer version does not change the result. This
+    reproduces an earlier ``resolve()`` call's resolution byte for byte from
+    its own ``ResolveResponse.pinned_version_ids``.
+
+    *contract_type*, *party_role* and *paper_origin* are not given here —
+    the caller already knows which versions apply, so there is nothing to
+    select — and are reported as empty strings rather than guessed (plan
+    §0.10's fail-safe convention: leave unknown rather than invent).
+    """
+    context = context or {}
+
+    # Pair each version with its owning playbook up front so the merge
+    # loop below can sort and tie-break exactly as resolve() does, without
+    # trusting pb.current_version_id at all.
+    ordered: list[tuple[Playbook, uuid.UUID, str]] = []
+    for version_id in version_ids:
+        version = await playbook_repo.get_version(session, version_id)
+        if version is None:
+            continue
+        pb = await playbook_repo.get_playbook(session, version.playbook_id)
+        if pb is None:
+            continue
+        ordered.append((pb, version_id, version.version))
+    ordered.sort(key=lambda item: (-item[0].precedence, item[0].key or ""))
+
+    merged: dict[str, ResolvedRule] = {}
+    claimed_keys: set[str] = set()
+    pinned_version_ids: list[uuid.UUID] = []
+    applied_playbook_keys: list[str] = []
+    context_notices: list[ContextNotice] = []
+
+    for pb, version_id, source_version in ordered:
+        pinned_version_ids.append(version_id)
+        applied_playbook_keys.append(pb.key or str(pb.id))
+
+        rules = await playbook_repo.get_rules_with_children(session, version_id)
+        for rule in rules:
+            rule_key = rule.rule_key or str(rule.id)
+            if rule_key in claimed_keys:
+                winner = merged.get(rule_key)
+                if winner is not None:
+                    tightened_rule, tightened_axes = merge_rule_strictness(winner, rule)
+                    if tightened_axes:
+                        merged[rule_key] = tightened_rule
+                        logger.warning(
+                            "playbook.routing.overlay_looser_than_candidate rule_key=%s "
+                            "winning_playbook=%s candidate_playbook=%s axes=%s",
+                            rule_key,
+                            winner.source_playbook_name,
+                            pb.name,
+                            tightened_axes,
+                        )
+                continue
+            claimed_keys.add(rule_key)
+            rule_matches, missing_keys = _match_with_missing_keys(rule.applies_when, context)
+            if not rule_matches:
+                continue
+            if missing_keys:
+                context_notices.append(ContextNotice(rule_key=rule_key, missing_keys=missing_keys))
+            rule.source_playbook_id = pb.id
+            rule.source_playbook_name = pb.name
+            rule.source_version = source_version
+            merged[rule_key] = ResolvedRule.model_validate(rule)
+
+    resolved_rules = sorted(merged.values(), key=lambda r: r.rule_key or "")
+
+    return ResolveResponse(
+        contract_type="",
+        party_role="",
+        paper_origin="",
+        rules=resolved_rules,
+        pinned_version_ids=pinned_version_ids,
+        applied_playbook_keys=applied_playbook_keys,
+        context_notices=context_notices,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Offerable positions (task 8.1 / U5)
+# ---------------------------------------------------------------------------
+
+
+def offerable_positions(
+    rule: ResolvedRule | None, context: dict[str, Any] | None
+) -> list[tuple[Any, list[str]]]:
+    """Every position on *rule* that is not ruled out by *context*, paired
+    with the context keys its ``conditions`` named but *context* never
+    supplied.
+
+    Wraps :func:`_match_with_missing_keys` the same fail-closed way
+    :func:`resolve` treats a rule's ``applies_when``: a position whose
+    conditions name a key the deal's context never set is kept (not
+    silently dropped the way ``select_offered_positions`` in
+    ``redline/ladder.py`` drops it via plain :func:`matches`), with the
+    missing keys reported so the caller can decide whether to hold it for
+    human review. Returns positions in the rule's own order — preferred,
+    fallback and acceptable_variant alike; narrowing to the negotiation
+    ladder (``kind``/``rung``) is the caller's job, same as
+    ``select_offered_positions``.
+    """
+    if rule is None:
+        return []
+    offerable: list[tuple[Any, list[str]]] = []
+    for position in rule.positions:
+        ok, missing_keys = _match_with_missing_keys(
+            getattr(position, "conditions", None), context
+        )
+        if ok:
+            offerable.append((position, missing_keys))
+    return offerable
 
 
 # ---------------------------------------------------------------------------

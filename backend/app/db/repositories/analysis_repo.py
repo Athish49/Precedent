@@ -3,10 +3,11 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.analysis import AnalysisRun, Flag, RiskScore
+from app.db.models.contract import Contract
 
 
 async def bulk_create_flags(session: AsyncSession, flags: list[Flag]) -> list[Flag]:
@@ -177,10 +178,26 @@ async def fail_run(session: AsyncSession, run: AnalysisRun) -> AnalysisRun:
 async def get_current_run(session: AsyncSession, contract_id: uuid.UUID) -> AnalysisRun | None:
     """Return the contract's current analysis_run, or None if it has none
     yet (not yet analysed, or analysed only before task 4.3 wires
-    ``analyze()`` onto the run table)."""
+    ``analyze()`` onto the run table).
+
+    R1 fix item 9 (S2 side): scoped to ``contract.current_version_id`` so a
+    run left ``is_current`` on a version that has since been superseded by
+    a promotion (a race ``demote_runs_for_other_versions`` hasn't caught
+    yet, or simply hasn't run) is never served back as "the" current
+    analysis. A run with no ``contract_version_id`` at all (migration 020's
+    backfill, predating this column) still matches -- it was never scoped
+    to any version to begin with, so it can't be "the wrong version".
+    """
     result = await session.execute(
-        select(AnalysisRun).where(
-            AnalysisRun.contract_id == contract_id, AnalysisRun.is_current.is_(True)
+        select(AnalysisRun)
+        .join(Contract, Contract.id == AnalysisRun.contract_id)
+        .where(
+            AnalysisRun.contract_id == contract_id,
+            AnalysisRun.is_current.is_(True),
+            or_(
+                AnalysisRun.contract_version_id.is_(None),
+                AnalysisRun.contract_version_id == Contract.current_version_id,
+            ),
         )
     )
     return result.scalar_one_or_none()
@@ -194,3 +211,30 @@ async def list_runs(session: AsyncSession, contract_id: uuid.UUID) -> list[Analy
         .order_by(AnalysisRun.started_at.desc())
     )
     return list(result.scalars().all())
+
+
+async def demote_runs_for_other_versions(
+    session: AsyncSession, contract_id: uuid.UUID, version_id: uuid.UUID
+) -> None:
+    """Demote ``is_current`` for every analysis_run on another version of
+    *contract_id* (plan R1 fix item 2, called by ingest's promotion step).
+
+    With the stale version's run demoted, ``get_current_run`` returns None
+    for it, so ``POST /redlines`` refuses to redline a version whose
+    clauses no longer match what was analysed. Rows with no
+    ``contract_version_id`` at all (migration 020's backfill, for runs that
+    predate this column) are treated as "another version" too and demoted.
+    """
+    await session.execute(
+        update(AnalysisRun)
+        .where(
+            AnalysisRun.contract_id == contract_id,
+            AnalysisRun.is_current.is_(True),
+            or_(
+                AnalysisRun.contract_version_id != version_id,
+                AnalysisRun.contract_version_id.is_(None),
+            ),
+        )
+        .values(is_current=False)
+    )
+    await session.flush()

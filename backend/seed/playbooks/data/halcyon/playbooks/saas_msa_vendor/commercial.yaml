@@ -36,6 +36,7 @@ rules:
           of the invoice date. Halcyon will invoice the Fees annually in
           advance of each Subscription Term unless the Order Form states
           otherwise.
+        parameter_values: {payment_terms_days: 30}
       - kind: fallback
         rung: 1
         label: Net 45
@@ -46,6 +47,7 @@ rules:
           days of the invoice date. Halcyon will invoice the Fees annually in
           advance of each Subscription Term unless the Order Form states
           otherwise.
+        parameter_values: {payment_terms_days: 45}
       - kind: fallback
         rung: 2
         label: Net 60
@@ -59,6 +61,7 @@ rules:
           of the invoice date. Halcyon will invoice the Fees annually in
           advance of each Subscription Term unless the Order Form states
           otherwise.
+        parameter_values: {payment_terms_days: 60}
       - kind: acceptable_variant
         label: Due-within-30-days wording
         zone: green
@@ -67,6 +70,7 @@ rules:
           All amounts invoiced under this Agreement are due and payable
           within thirty (30) days following Customer's receipt of the
           applicable invoice.
+        parameter_values: {payment_terms_days: 30}
     parameters:
       - key: payment_terms_days
         label: Days to pay an invoice
@@ -220,6 +224,7 @@ rules:
           rate permitted by applicable law if lower, from the due date until
           paid, and Halcyon may recover its reasonable costs of collection,
           including reasonable attorneys' fees.
+        parameter_values: {late_fee_percent_per_month: 1.5}
       - kind: fallback
         rung: 1
         label: 1.0% a month
@@ -231,6 +236,7 @@ rules:
           by applicable law if lower, from the due date until paid, and
           Halcyon may recover its reasonable costs of collection, including
           reasonable attorneys' fees.
+        parameter_values: {late_fee_percent_per_month: 1}
       - kind: fallback
         rung: 2
         label: No late fee
@@ -760,6 +766,7 @@ rules:
           the Order Form and continues for an initial period of thirty-six
           (36) months (the "Initial Term"), unless earlier terminated as
           permitted by this Agreement.
+        parameter_values: {initial_term_months: 36}
       - kind: fallback
         rung: 1
         label: 12-month Initial Term
@@ -770,6 +777,7 @@ rules:
           the Order Form and continues for an initial period of twelve (12)
           months (the "Initial Term"), unless earlier terminated as
           permitted by this Agreement.
+        parameter_values: {initial_term_months: 12}
       - kind: fallback
         rung: 2
         label: 3-month Initial Term
@@ -786,6 +794,7 @@ rules:
           3 months is an internally set floor for a committed term; it is
           not stated in the company risk appetite table and should be
           revisited at the next review.
+        parameter_values: {initial_term_months: 3}
       - kind: acceptable_variant
         label: Continues-for wording with an Order Form reference
         zone: green
@@ -795,6 +804,7 @@ rules:
           stated on the applicable Order Form, which shall be no less than
           thirty-six (36) months unless the parties agree otherwise in
           writing.
+        parameter_values: {initial_term_months: 36}
     parameters:
       - key: initial_term_months
         label: Initial Term, in months
@@ -1345,6 +1355,7 @@ rules:
           it in reasonable detail, or immediately if the other party becomes
           the subject of a petition in bankruptcy or similar insolvency
           proceeding that is not dismissed within sixty (60) days.
+        parameter_values: {cure_period_days: 30}
       - kind: fallback
         rung: 1
         label: 20-day cure period, non-payment carved out
@@ -1359,6 +1370,7 @@ rules:
           it in reasonable detail, except that a breach of Customer's
           payment obligations is governed by the suspension provision of
           this Agreement rather than by this cure period.
+        parameter_values: {cure_period_days: 20}
       - kind: fallback
         rung: 2
         label: 15-day cure period
@@ -1373,6 +1385,7 @@ rules:
           it in reasonable detail, or immediately if the other party becomes
           the subject of a petition in bankruptcy or similar insolvency
           proceeding that is not dismissed within sixty (60) days.
+        parameter_values: {cure_period_days: 15}
       - kind: acceptable_variant
         label: Remedy-the-failure wording at 30 days
         zone: green
@@ -1382,6 +1395,7 @@ rules:
           does not remedy the failure within thirty (30) days of written
           notice specifying it, the non-breaching party may terminate this
           Agreement on further written notice.
+        parameter_values: {cure_period_days: 30}
     parameters:
       - key: cure_period_days
         label: Cure period, in days
@@ -1543,6 +1557,7 @@ rules:
           their nature should survive termination, including
           confidentiality, payment obligations accrued before termination,
           and limitation of liability, will survive.
+        parameter_values: {data_retrieval_window_days: 30}
       - kind: fallback
         rung: 1
         label: 60-day data retrieval window
@@ -1565,6 +1580,7 @@ rules:
           their nature should survive termination, including
           confidentiality, payment obligations accrued before termination,
           and limitation of liability, will survive.
+        parameter_values: {data_retrieval_window_days: 60}
       - kind: fallback
         rung: 2
         label: 90-day data retrieval window
@@ -1589,6 +1605,7 @@ rules:
           their nature should survive termination, including
           confidentiality, payment obligations accrued before termination,
           and limitation of liability, will survive.
+        parameter_values: {data_retrieval_window_days: 90}
       - kind: acceptable_variant
         label: Export-window wording
         zone: green
@@ -1601,6 +1618,7 @@ rules:
           payable; prepaid Fees are non-refundable except on a pro-rata
           basis where Customer terminated for Halcyon's uncured material
           breach.
+        parameter_values: {data_retrieval_window_days: 30}
     parameters:
       - key: data_retrieval_window_days
         label: Post-termination data retrieval window, in days

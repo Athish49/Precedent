@@ -1,0 +1,101 @@
+{
+  "_comment": "Task 1.4: a static copy of the 12 Halcyon seed contracts' own/counterparty contract_party.role_label pair and expected party_role, vendored out of backend/seed/contracts/data/halcyon/{fields_expected.yaml,expected.yaml} so tests/unit/test_party_role.py does not read the seed folder directly (tests/unit/test_seed_isolation.py forbids that -- the seed folder must be deletable without changing application or test behavior). Regenerate by hand from those two files (joined on `id`) if the seed corpus changes; do not add code that reads seed/ at test time.",
+  "contracts": [
+    {
+      "id": 1,
+      "file": "01_saas_msa_own_clean",
+      "contract_type": "saas_msa",
+      "own_label": "Halcyon",
+      "counterparty_label": "Customer",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 2,
+      "file": "02_saas_msa_own_midmarket_yellow",
+      "contract_type": "saas_msa",
+      "own_label": "Halcyon",
+      "counterparty_label": "Customer",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 3,
+      "file": "03_saas_msa_hipaa_counterparty_hospital_red",
+      "contract_type": "saas_msa",
+      "own_label": "Halcyon",
+      "counterparty_label": "Customer",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 4,
+      "file": "04_saas_msa_gdpr_counterparty_euclinic_yellow",
+      "contract_type": "saas_msa",
+      "own_label": "Halcyon",
+      "counterparty_label": "Customer",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 5,
+      "file": "05_saas_msa_counterparty_strategic",
+      "contract_type": "saas_msa",
+      "own_label": "Halcyon",
+      "counterparty_label": "Customer",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 6,
+      "file": "06_dpa_gdpr_own_clean",
+      "contract_type": "dpa",
+      "own_label": "Processor",
+      "counterparty_label": "Controller",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 7,
+      "file": "07_dpa_counterparty_subprocessor_breach",
+      "contract_type": "dpa",
+      "own_label": "Processor",
+      "counterparty_label": "Controller",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 8,
+      "file": "08_baa_hipaa_counterparty_missing",
+      "contract_type": "hipaa",
+      "own_label": "Business Associate",
+      "counterparty_label": "Covered Entity",
+      "expected_party_role": "vendor"
+    },
+    {
+      "id": 9,
+      "file": "09_mutual_nda_own_clean",
+      "contract_type": "nda",
+      "own_label": "Halcyon (Disclosing Party / Receiving Party, as context requires)",
+      "counterparty_label": "Counterparty (Disclosing Party / Receiving Party, as context requires)",
+      "expected_party_role": "mutual"
+    },
+    {
+      "id": 10,
+      "file": "10_mutual_nda_counterparty_residuals",
+      "contract_type": "nda",
+      "own_label": "Halcyon",
+      "counterparty_label": "Omnivault",
+      "expected_party_role": "mutual"
+    },
+    {
+      "id": 11,
+      "file": "11_vendor_msa_counterparty_lowcap",
+      "contract_type": "vendor_msa",
+      "own_label": "Halcyon",
+      "counterparty_label": "Vendor",
+      "expected_party_role": "customer"
+    },
+    {
+      "id": 12,
+      "file": "12_vendor_msa_counterparty_reasonable",
+      "contract_type": "vendor_msa",
+      "own_label": "Halcyon",
+      "counterparty_label": "Vendor",
+      "expected_party_role": "customer"
+    }
+  ]
+}

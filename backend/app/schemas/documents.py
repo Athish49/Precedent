@@ -13,7 +13,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 
 class UploadAcceptedResponse(BaseModel):
@@ -86,6 +86,16 @@ class DocumentDetailResponse(BaseModel):
     fields: list[FieldInForceResponse]
     metadata: dict[str, Any]
     warnings: list[str]
+    # R4 item 3: a banner flag for "no own-org party could be matched" or
+    # "no own-org configured at all" — derived from `warnings` so the route
+    # (task 3.3, not owned here) needs no change to populate it.
+    own_org_unresolved: bool = False
+
+    @model_validator(mode="after")
+    def _derive_own_org_unresolved(self) -> DocumentDetailResponse:
+        if "own_org_not_found" in self.warnings or "own_org_not_configured" in self.warnings:
+            self.own_org_unresolved = True
+        return self
 
 
 class ClauseResponse(BaseModel):

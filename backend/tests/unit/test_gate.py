@@ -13,17 +13,27 @@ instead.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
+from app.db.models.analysis import Flag as FlagModel
+from app.db.models.exception import PlaybookException
+from app.db.models.redline import Redline
 from app.schemas.analysis import AnalysisResult, FlagDTO, RiskDTO
 from app.schemas.redline import RedlineDTO
+from app.services.redline import operations
 from app.workflows.gate import GateResult, evaluate_gate
 from app.workflows.review_pipeline import PipelineResult
 
 _MODULE = "app.workflows.gate"
+# Task 3.13 moved the approver-resolution chain (and its own
+# authority_repo/playbook_repo references) into
+# app.services.approvals.resolver, so these two repos are patched at their
+# new home rather than on the gate module, which no longer imports them.
+_RESOLVER_MODULE = "app.services.approvals.resolver"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -38,32 +48,44 @@ def _make_flag(
     matched_rule_id: uuid.UUID | None = None,
     clause_type: str = "indemnification",
     rule_key: str | None = None,
+    clause_key: uuid.UUID | None = None,
+    parameter_values: dict | None = None,
+    detail: dict | None = None,
+    flag_id: uuid.UUID | None = None,
 ) -> FlagDTO:
     return FlagDTO(
-        id=uuid.uuid4(),
+        id=flag_id or uuid.uuid4(),
         contract_id=uuid.uuid4(),
         clause_id=uuid.uuid4(),
         flag_type="deviation",
         severity=severity,
         source="llm",
-        char_start=0,
-        char_end=10,
-        detail={"clause_type": clause_type},
+        # Non-zero, clause-relative-looking offsets (task 2.1): these are
+        # whole-contract offsets in the real schema, and the gate itself
+        # never rebases them -- it only reads rationale["interference_detected"]
+        # -- so an offset-0 fixture would hide a rebase bug elsewhere.
+        char_start=5000,
+        char_end=5010,
+        detail=detail if detail is not None else {"clause_type": clause_type},
         matched_rule_id=matched_rule_id,
         created_at=datetime.now(UTC),
         rule_key=rule_key,
         zone=zone,
         position_id=position_id,
         red_line_id=red_line_id,
+        clause_key=clause_key,
+        parameter_values=parameter_values,
     )
 
 
-def _make_redline_dto(rationale: dict | None = None) -> RedlineDTO:
+def _make_redline_dto(
+    rationale: dict | None = None, flag_id: uuid.UUID | None = None
+) -> RedlineDTO:
     return RedlineDTO(
         id=uuid.uuid4(),
         contract_id=uuid.uuid4(),
         clause_id=uuid.uuid4(),
-        flag_id=uuid.uuid4(),
+        flag_id=flag_id if flag_id is not None else uuid.uuid4(),
         stance_mode="balanced",
         position="preferred",
         replacement_text="text",
@@ -117,6 +139,7 @@ async def _run_gate(
     get_red_line=None,
     get_approver_role=None,
     get_approver_role_by_key=None,
+    exception_repo_double=None,
 ) -> tuple[GateResult, MagicMock]:
     """Run evaluate_gate with every repo it touches mocked.
 
@@ -152,18 +175,28 @@ async def _run_gate(
     mock_playbook_repo.get_rule_position = AsyncMock(side_effect=get_rule_position or _none)
     mock_playbook_repo.get_red_line = AsyncMock(side_effect=get_red_line or _none)
 
-    mock_exception_repo = MagicMock()
+    if exception_repo_double is not None:
+        mock_exception_repo = exception_repo_double
+    else:
+        mock_exception_repo = MagicMock()
 
-    async def _create_exception(_session, exception):
-        return exception
+        async def _create_exception(_session, exception):
+            return exception
 
-    mock_exception_repo.create_exception = AsyncMock(side_effect=_create_exception)
+        mock_exception_repo.create_exception = AsyncMock(side_effect=_create_exception)
+        # Task 8.5: _create_approval_requests now looks up/materialises an
+        # open row ahead of every insert. The default fixture has no
+        # pre-existing rows at all, so "nothing open yet" is the right
+        # default for both.
+        mock_exception_repo.get_open_exception_by_dedup_key = AsyncMock(return_value=None)
+        mock_exception_repo.materialize_expired_exceptions = AsyncMock(return_value=0)
 
     with (
         patch(f"{_MODULE}.review_run_repo", mock_review_run_repo),
         patch(f"{_MODULE}.contract_repo", mock_contract_repo),
-        patch(f"{_MODULE}.authority_repo", mock_authority_repo),
         patch(f"{_MODULE}.playbook_repo", mock_playbook_repo),
+        patch(f"{_RESOLVER_MODULE}.authority_repo", mock_authority_repo),
+        patch(f"{_RESOLVER_MODULE}.playbook_repo", mock_playbook_repo),
         patch(f"{_MODULE}.exception_repo", mock_exception_repo),
     ):
         result = await evaluate_gate(session, pipeline)
@@ -501,6 +534,77 @@ async def test_no_quality_failure_does_not_escalate_green_zone():
     assert result.gate_decision == "auto_applied"
 
 
+@pytest.mark.asyncio
+async def test_quality_failure_only_requests_the_interfering_flag_not_the_whole_zone():
+    """task 2.3: ``worst_zone`` is 'green' here (nothing yellow/red), but the
+    old code made an approval-request row for *every* green flag in that
+    zone. Only the flag whose own redline actually interfered should get a
+    row; the other two unrelated green flags must not."""
+    interfering_flag = _make_flag(severity="low", zone="green", rule_key="rk.interfering")
+    other_flag_1 = _make_flag(severity="low", zone="green", rule_key="rk.other1")
+    other_flag_2 = _make_flag(severity="low", zone="green", rule_key="rk.other2")
+    pipeline = _make_pipeline(
+        flags=[interfering_flag, other_flag_1, other_flag_2],
+        redlines=[
+            _make_redline_dto(
+                rationale={"interference_detected": True}, flag_id=interfering_flag.id
+            ),
+            _make_redline_dto(rationale={"interference_detected": False}, flag_id=other_flag_1.id),
+            _make_redline_dto(rationale={"interference_detected": False}, flag_id=other_flag_2.id),
+        ],
+    )
+
+    result, _, exc_repo = await _run_gate(pipeline, contract=MagicMock(context={}))
+
+    assert result.gate_decision == "escalated"
+    exc_repo.create_exception.assert_awaited_once()
+    created = exc_repo.create_exception.await_args.args[1]
+    assert created.flag_id == interfering_flag.id
+    # The row still records the flag's real (green) zone -- only the
+    # approver lookup treats it as yellow, not the persisted row.
+    assert created.zone == "green"
+
+
+@pytest.mark.asyncio
+async def test_quality_failure_only_resolves_a_real_approver_via_yellow_matrix():
+    """A quality failure on an otherwise-green flag must still reach a
+    human: the approver is resolved through the escalation matrix's yellow
+    policies (the flag's green zone is treated as yellow for this lookup
+    only), not hardcoded to 'none_configured'."""
+    role_id = uuid.uuid4()
+    flag = _make_flag(severity="low", zone="green", rule_key="rk.quality")
+    pipeline = _make_pipeline(
+        flags=[flag],
+        redlines=[_make_redline_dto(rationale={"interference_detected": True}, flag_id=flag.id)],
+    )
+    policy = MagicMock(
+        zone="yellow",
+        playbook_id=None,
+        clause_type=None,
+        conditions=None,
+        priority=0,
+        approver_role_id=role_id,
+        sla_hours=12,
+        required_info={},
+    )
+    role = MagicMock(id=role_id, key="commercial_counsel", default_sla_hours=12)
+
+    result, _, exc_repo = await _run_gate(
+        pipeline,
+        contract=MagicMock(context={}),
+        escalation_policies=[policy],
+        get_approver_role=lambda _s, rid: role if rid == role_id else None,
+    )
+
+    assert result.gate_decision == "escalated"
+    assert result.gate_reason["approver_source"] == "escalation_matrix"
+    assert result.gate_reason["approver_role_id"] == role_id
+    exc_repo.create_exception.assert_awaited_once()
+    created = exc_repo.create_exception.await_args.args[1]
+    assert created.status == "requested"
+    assert created.approver_role_id == role_id
+
+
 # ---------------------------------------------------------------------------
 # playbook_version_ids recorded on the review run (task 4.5 item 6)
 # ---------------------------------------------------------------------------
@@ -611,3 +715,318 @@ async def test_distinct_rule_clause_pairs_each_get_their_own_request():
     _, _, exc_repo = await _run_gate(pipeline, contract=MagicMock(context={}))
 
     assert exc_repo.create_exception.await_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Task 8.5 (R3 + C7): one request per non-green flag, deduped, own approver
+# ---------------------------------------------------------------------------
+
+
+class _FakeExceptionRepo:
+    """Minimal stateful double for ``exception_repo``, shared across both
+    ``app.workflows.gate`` and ``app.services.redline.operations`` in the
+    cross-module dedupe test below -- a real double, not two independent
+    ``MagicMock``s, so the test can actually fail if the two producers ever
+    disagree on a dedup_key. Enforces the same open-row uniqueness
+    ``uq_playbook_exception_contract_dedup_open`` does, so a parity bug
+    surfaces as a (simulated) ``IntegrityError`` rather than a silent extra
+    row.
+    """
+
+    def __init__(self) -> None:
+        self.rows: list[PlaybookException] = []
+
+    def _open(self, contract_id, dedup_key):
+        return [
+            r
+            for r in self.rows
+            if r.contract_id == contract_id
+            and r.dedup_key == dedup_key
+            and r.status in ("requested", "unassigned", "approved")
+        ]
+
+    async def create_exception(self, _session, exception):
+        if self._open(exception.contract_id, exception.dedup_key):
+            raise IntegrityError(
+                "uq_playbook_exception_contract_dedup_open", params=None, orig=None
+            )
+        self.rows.append(exception)
+        return exception
+
+    async def get_open_exception_by_dedup_key(self, _session, contract_id, dedup_key):
+        found = self._open(contract_id, dedup_key)
+        return found[0] if found else None
+
+    async def materialize_expired_exceptions(self, _session, *, now=None):
+        now = now or datetime.now(UTC)
+        flipped = 0
+        for row in self.rows:
+            if (
+                row.status == "approved"
+                and row.expires_at is not None
+                and row.expires_at <= now.date()
+            ):
+                row.status = "expired"
+                flipped += 1
+        return flipped
+
+
+@pytest.mark.asyncio
+async def test_block_and_yellow_flag_each_get_their_own_row_and_approver():
+    """R3: with red as the worst zone, a yellow flag on the same contract
+    must still get its own request row, approvable by its own role -- not
+    silently dropped, and not forced to general_counsel just because a
+    block flag is also present."""
+    red_line_id = uuid.uuid4()
+    yellow_position_id = uuid.uuid4()
+    yellow_role_id = uuid.uuid4()
+    gc_role_id = uuid.uuid4()
+
+    block_flag = _make_flag(
+        severity="high", zone="red", red_line_id=red_line_id, rule_key="rk.block"
+    )
+    yellow_flag = _make_flag(
+        severity="medium", zone="yellow", position_id=yellow_position_id, rule_key="rk.yellow"
+    )
+    pipeline = _make_pipeline(flags=[block_flag, yellow_flag])
+
+    red_line = MagicMock(action="block", key="no_unlimited_liability", approver_role_id=None)
+    yellow_position = MagicMock(approver_role_id=yellow_role_id)
+    yellow_role = MagicMock(id=yellow_role_id, key="commercial_counsel", default_sla_hours=24)
+    gc_role = MagicMock(id=gc_role_id, key="general_counsel", default_sla_hours=4)
+
+    result, _, exc_repo = await _run_gate(
+        pipeline,
+        contract=MagicMock(context={}),
+        get_red_line=lambda _s, rid: red_line if rid == red_line_id else None,
+        get_rule_position=lambda _s, pid: yellow_position if pid == yellow_position_id else None,
+        get_approver_role=lambda _s, rid: yellow_role if rid == yellow_role_id else None,
+        get_approver_role_by_key=lambda _s, key: gc_role if key == "general_counsel" else None,
+    )
+
+    assert result.gate_decision == "escalated"
+    assert exc_repo.create_exception.await_count == 2
+    rows = [c.args[1] for c in exc_repo.create_exception.await_args_list]
+    by_flag = {row.flag_id: row for row in rows}
+
+    assert by_flag[block_flag.id].approver_role_id == gc_role_id
+    assert by_flag[yellow_flag.id].approver_role_id == yellow_role_id
+    assert by_flag[yellow_flag.id].zone == "yellow"
+    assert by_flag[block_flag.id].zone == "red"
+
+
+@pytest.mark.asyncio
+async def test_pre_approved_flag_creates_no_row():
+    """C7: a flag already annotated ``pre_approved`` by S2
+    (``contract_analysis/exceptions.py``) gets no approval request at
+    all."""
+    flag = _make_flag(
+        severity="medium", zone="yellow", rule_key="rk.pre", detail={"pre_approved": True}
+    )
+    pipeline = _make_pipeline(flags=[flag])
+
+    result, _, exc_repo = await _run_gate(pipeline, contract=MagicMock(context={}))
+
+    assert result.gate_decision == "needs_approval"
+    exc_repo.create_exception.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gate_rerun_after_approval_creates_no_new_row():
+    """A gate re-run against the same cached analysis / same flag, after
+    the request has already been approved, must not create a second row
+    (and, against the real schema, must not raise IntegrityError)."""
+    role_id = uuid.uuid4()
+    flag = _make_flag(severity="medium", zone="yellow", rule_key="rk.idempotent")
+    pipeline = _make_pipeline(flags=[flag])
+    role = MagicMock(id=role_id, key="commercial_counsel", default_sla_hours=24)
+
+    fake_repo = _FakeExceptionRepo()
+
+    # First run creates the row...
+    result_1, _, _ = await _run_gate(
+        pipeline,
+        contract=MagicMock(context={}),
+        get_approver_role_by_key=lambda _s, key: role if key == "commercial_counsel" else None,
+        exception_repo_double=fake_repo,
+    )
+    assert result_1.gate_decision == "needs_approval"
+    assert len(fake_repo.rows) == 1
+
+    # ...which is then approved out-of-band (simulating
+    # app.services.approvals.workflow.approve_exception).
+    fake_repo.rows[0].status = "approved"
+    fake_repo.rows[0].expires_at = (datetime.now(UTC) + timedelta(days=365)).date()
+
+    # Second run, same cached analysis/flag: no new row, and the one row
+    # that exists is left untouched (not duplicated, not reset).
+    result_2, _, _ = await _run_gate(
+        pipeline,
+        contract=MagicMock(context={}),
+        get_approver_role_by_key=lambda _s, key: role if key == "commercial_counsel" else None,
+        exception_repo_double=fake_repo,
+    )
+    assert result_2.gate_decision == "needs_approval"
+    assert len(fake_repo.rows) == 1
+    assert fake_repo.rows[0].status == "approved"
+
+
+@pytest.mark.asyncio
+async def test_gate_and_accept_dedupe_to_one_row():
+    """The single most important test for this task: the gate's own
+    request row for a flag, and a later acceptance of that SAME flag
+    (``app.services.redline.operations._create_exception_for_acceptance``,
+    task 3.14), must dedupe to ONE row -- proving the two producers compute
+    byte-identical ``dedup_key``s rather than each inserting its own."""
+    flag_id = uuid.uuid4()
+    clause_key = uuid.uuid4()
+    position_id = uuid.uuid4()
+    role_id = uuid.uuid4()
+
+    flag = _make_flag(
+        zone="yellow",
+        rule_key="rk.cross",
+        clause_key=clause_key,
+        position_id=position_id,
+        flag_id=flag_id,
+    )
+    pipeline = _make_pipeline(flags=[flag])
+    contract_id = pipeline.contract_id
+
+    fake_repo = _FakeExceptionRepo()
+    position = MagicMock(
+        approver_role_id=role_id,
+        zone="yellow",
+        label="Reasonable efforts",
+        id=position_id,
+        rule_id=None,
+    )
+    role = MagicMock(id=role_id, key="commercial_counsel", default_sla_hours=24)
+
+    def _get_rule_position(_s, pid):
+        return position if pid == position_id else None
+
+    def _get_approver_role(_s, rid):
+        return role if rid == role_id else None
+
+    mock_playbook_repo = MagicMock()
+    mock_playbook_repo.get_rule_position = AsyncMock(side_effect=_get_rule_position)
+    mock_playbook_repo.get_rule = AsyncMock(return_value=None)
+    mock_playbook_repo.get_red_line = AsyncMock(return_value=None)
+
+    mock_authority_repo = MagicMock()
+    mock_authority_repo.get_approver_role = AsyncMock(side_effect=_get_approver_role)
+    mock_authority_repo.get_approver_role_by_key = AsyncMock(return_value=None)
+    mock_authority_repo.list_escalation_policies = AsyncMock(return_value=[])
+
+    run = _make_run()
+    run.id = pipeline.review_run_id
+    mock_review_run_repo = MagicMock()
+    mock_review_run_repo.get_review_run = AsyncMock(return_value=run)
+    mock_review_run_repo.complete_review_run = AsyncMock(return_value=run)
+
+    mock_contract_repo = MagicMock()
+    mock_contract_repo.get_contract = AsyncMock(return_value=MagicMock(context={}))
+
+    session = AsyncMock()
+    with (
+        patch(f"{_MODULE}.review_run_repo", mock_review_run_repo),
+        patch(f"{_MODULE}.contract_repo", mock_contract_repo),
+        patch(f"{_MODULE}.playbook_repo", mock_playbook_repo),
+        patch(f"{_MODULE}.exception_repo", fake_repo),
+        patch(f"{_RESOLVER_MODULE}.authority_repo", mock_authority_repo),
+        patch(f"{_RESOLVER_MODULE}.playbook_repo", mock_playbook_repo),
+    ):
+        gate_result = await evaluate_gate(session, pipeline)
+
+    assert gate_result.gate_decision == "needs_approval"
+    assert len(fake_repo.rows) == 1
+    gate_row = fake_repo.rows[0]
+
+    # Now simulate operations.record_decision's accept path for the SAME
+    # flag: a Flag ORM row and an accepted Redline carrying the identical
+    # rule_key/clause_key/flag_id.
+    flag_row = FlagModel(
+        id=flag_id,
+        contract_id=contract_id,
+        clause_id=uuid.uuid4(),
+        flag_type="deviation",
+        severity="medium",
+        source="llm",
+        char_start=5000,
+        char_end=5010,
+        detail={},
+        matched_rule_id=None,
+        created_at=datetime.now(UTC),
+        rule_key="rk.cross",
+        zone="yellow",
+        position_id=position_id,
+        red_line_id=None,
+        parameter_values=None,
+        clause_key=clause_key,
+        clause_type=None,
+        approver_role_id=None,
+        non_negotiable=False,
+        needs_review=False,
+        needs_judgment=False,
+        analysis_run_id=uuid.uuid4(),
+        playbook_version_id=None,
+    )
+    redline = Redline(
+        id=uuid.uuid4(),
+        contract_id=contract_id,
+        review_run_id=pipeline.review_run_id,
+        clause_id=uuid.uuid4(),
+        flag_id=flag_id,
+        clause_key=clause_key,
+        stance_mode="balanced",
+        position="preferred",
+        replacement_text="accepted text",
+        tracked_changes=[],
+        alternatives=[],
+        explanation="x",
+        counterparty_comment="x",
+        rationale={},
+        status="proposed",
+    )
+
+    accept_session = AsyncMock()
+    accept_session.get = AsyncMock(return_value=flag_row)
+    accept_contract_repo = MagicMock()
+    accept_contract_repo.get_contract = AsyncMock(return_value=MagicMock(context={}))
+
+    with (
+        patch("app.services.redline.operations.contract_repo", accept_contract_repo),
+        patch("app.services.redline.operations.exception_repo", fake_repo),
+        patch(f"{_RESOLVER_MODULE}.authority_repo", mock_authority_repo),
+        patch(f"{_RESOLVER_MODULE}.playbook_repo", mock_playbook_repo),
+    ):
+        await operations._create_exception_for_acceptance(
+            accept_session, redline, None, position, "accepted text"
+        )
+
+    assert len(fake_repo.rows) == 1, "gate and accept must dedupe to the SAME row, not two"
+    assert fake_repo.rows[0].dedup_key == gate_row.dedup_key
+    assert fake_repo.rows[0].id == gate_row.id
+
+
+@pytest.mark.asyncio
+async def test_two_flags_same_rule_and_clause_collapse_to_one_row():
+    """Two non-green flags that share the same ``rule_key``/``clause_key``
+    (the same deviation, re-flagged) must collapse into one open row
+    in-process, not race the real unique index with a duplicate insert."""
+    clause_key = uuid.uuid4()
+    flag_a = _make_flag(zone="yellow", rule_key="rk.shared", clause_key=clause_key)
+    flag_b = _make_flag(zone="yellow", rule_key="rk.shared", clause_key=clause_key)
+    pipeline = _make_pipeline(flags=[flag_a, flag_b])
+
+    fake_repo = _FakeExceptionRepo()
+    result, _, _ = await _run_gate(
+        pipeline, contract=MagicMock(context={}), exception_repo_double=fake_repo
+    )
+
+    assert result.gate_decision == "needs_approval"
+    assert len(fake_repo.rows) == 1
+    # The in-place update path took the second flag's id -- not duplicated,
+    # not a race against the unique index.
+    assert fake_repo.rows[0].flag_id == flag_b.id

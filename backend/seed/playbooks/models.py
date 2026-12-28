@@ -305,6 +305,13 @@ class Position(SeedModel):
     conditions: Condition | None = None
     give_get: Text | None = None
     internal_note: Text | None = None
+    # Task 8.7 / plan U9: `{param_key: value}` for the rung's single
+    # extracted parameter, populated only when that value was independently
+    # verified (offline, against `parse_parameter_value` and
+    # `zone_for_parameter`) to zone to this position's own declared `zone`.
+    # Left null whenever that check could not be made cleanly -- see the
+    # migration docstring for the full list of reasons.
+    parameter_values: dict[str, Any] | None = None
 
     @property
     def effective_rung(self) -> int | None:

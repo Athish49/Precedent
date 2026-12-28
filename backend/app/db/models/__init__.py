@@ -7,6 +7,7 @@ from app.db.models.field import ContractField
 from app.db.models.ingest_run import IngestRun
 from app.db.models.nms import DecisionEvent
 from app.db.models.obligation import Alert, Obligation
+from app.db.models.org_profile import OrgProfile
 from app.db.models.party_link import ContractParty, ContractSignatory
 from app.db.models.playbook import (
     Playbook,
@@ -46,6 +47,7 @@ __all__ = [
     "Flag",
     "IngestRun",
     "Obligation",
+    "OrgProfile",
     "Party",
     "Playbook",
     "PlaybookChangeLog",

@@ -608,6 +608,10 @@ def test_parameter_breach_produces_red_flag_through_evaluator() -> None:
     # EvaluationResult.parameter_values convention: {parameter_key: value} —
     # the parsed numeric value (36), not the model's raw quote/text.
     assert f.parameter_values == {"cap_multiple_months": 36}
+    # Task 1.6 (U10): evaluate_finding's full extracted-parameter set reaches
+    # the persisted flag's detail, alongside (not instead of) the deciding
+    # parameter_values above.
+    assert f.detail["all_parameter_values"] == {"cap_multiple_months": 36}
     expected_start = text.index("36 months of Fees")
     assert f.char_start == expected_start
     assert f.char_end == expected_start + len("36 months of Fees")

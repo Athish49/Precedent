@@ -437,6 +437,7 @@ def _seed_rule_snapshot(rule: Rule) -> tuple:
                     p.approver_role,
                     _canon(p.conditions),
                     p.give_get,
+                    _canon(p.parameter_values),
                 )
                 for p in rule.positions
             )
@@ -510,6 +511,7 @@ def _db_rule_snapshot(db_rule: Any, reverse_role_map: dict[uuid.UUID, str]) -> t
                     role_key(p.approver_role_id),
                     _canon(p.conditions),
                     p.give_get,
+                    _canon(p.parameter_values),
                 )
                 for p in getattr(db_rule, "positions", [])
             )
@@ -668,6 +670,7 @@ async def _write_rule_set(
                 conditions=position.conditions,
                 give_get=position.give_get,
                 internal_note=position.internal_note,
+                parameter_values=position.parameter_values,
             )
             if position.kind != "acceptable_variant":
                 position_index[(rule.rule_key, position.effective_rung)] = created_pos.id

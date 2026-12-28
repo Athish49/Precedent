@@ -38,6 +38,7 @@ rules:
           liability arising out of or related to this Agreement shall not
           exceed the Fees paid and payable by Customer in the twelve (12)
           months preceding the first event giving rise to the liability.
+        parameter_values: {cap_multiple_months: 12}
       - kind: fallback
         rung: 1
         label: 18-month cap
@@ -51,6 +52,7 @@ rules:
           liability arising out of or related to this Agreement shall not
           exceed the Fees paid and payable by Customer in the eighteen (18)
           months preceding the first event giving rise to the liability.
+        parameter_values: {cap_multiple_months: 18}
       - kind: fallback
         rung: 2
         label: 24-month cap
@@ -64,6 +66,7 @@ rules:
           liability arising out of or related to this Agreement shall not
           exceed the Fees paid and payable by Customer in the twenty-four (24)
           months preceding the first event giving rise to the liability.
+        parameter_values: {cap_multiple_months: 24}
       - kind: fallback
         rung: 3
         label: 36-month cap, strategic deals only
@@ -89,6 +92,7 @@ rules:
           each party arising out of or related to this Agreement shall not
           exceed the greater of (a) the Fees paid in the prior twelve (12)
           months and (b) US$[amount].
+        parameter_values: {cap_multiple_months: 12}
     parameters:
       - key: cap_multiple_months
         label: Cap as months of Fees
@@ -1138,6 +1142,7 @@ rules:
           party without its prior written consent, such consent not to be
           unreasonably withheld. The indemnified party shall provide
           reasonable cooperation at the indemnifying party's expense.
+        parameter_values: {claim_notice_days: 10}
       - kind: fallback
         rung: 1
         label: Notice within 30 days
@@ -1153,6 +1158,7 @@ rules:
           requirement above; a failure to give notice within this period
           relieves the indemnifying party of its obligations only to the
           extent the delay materially prejudiced the defence.
+        parameter_values: {claim_notice_days: 30}
       - kind: fallback
         rung: 2
         label: Joint participation, indemnifying party still controls settlement
@@ -1177,6 +1183,7 @@ rules:
           to control the defence and any settlement, which shall not admit
           fault by or bind the indemnified party without its prior written
           consent.
+        parameter_values: {claim_notice_days: 10}
     parameters:
       - key: claim_notice_days
         label: Days to give written notice of a claim
@@ -1329,6 +1336,7 @@ rules:
           non-conformance within thirty (30) days of written notice, or, if
           Halcyon cannot do so, to terminate the affected Services and
           refund any prepaid, unused Fees.
+        parameter_values: {warranty_cure_period_days: 30}
       - kind: fallback
         rung: 1
         label: Cure period of 15 days
@@ -1343,6 +1351,7 @@ rules:
           (15) days of written notice reasonably sufficient to reproduce the
           issue, or, if Halcyon cannot do so, to terminate the affected
           Services and refund any prepaid, unused Fees.
+        parameter_values: {warranty_cure_period_days: 15}
       - kind: fallback
         rung: 2
         label: Add a narrow uptime cross-reference without a separate standard
@@ -1367,6 +1376,7 @@ rules:
           Customer's sole remedy for a breach of this warranty being a
           thirty (30) day cure period followed by termination and refund of
           unused, prepaid Fees if not cured.
+        parameter_values: {warranty_cure_period_days: 30}
     parameters:
       - key: warranty_cure_period_days
         label: Days to cure a non-conforming warranty claim
@@ -1712,6 +1722,7 @@ rules:
           omissions insurance with limits of not less than
           US$[amount, not to exceed US$20,000,000] in the aggregate for the
           duration of the Subscription Term.
+        parameter_values: {cyber_eo_limit_usd: 20000000}
       - kind: acceptable_variant
         label: Limits stated as a schedule rather than inline
         zone: green
@@ -1722,6 +1733,7 @@ rules:
           omissions cover of not less than US$10,000,000 and commercial
           general liability cover of not less than US$2,000,000, and shall
           provide a certificate of insurance on Customer's written request.
+        parameter_values: {cyber_eo_limit_usd: 10000000}
     parameters:
       - key: cyber_eo_limit_usd
         label: Cyber and technology E&O aggregate limit

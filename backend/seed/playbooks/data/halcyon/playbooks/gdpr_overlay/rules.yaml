@@ -338,6 +338,7 @@ rules:
           services rates. The Controller is responsible for verifying the
           identity of the Data Subject and for the content and timing of the
           response.
+        parameter_values: {dsr_forwarding_business_days: 5}
       - kind: fallback
         rung: 1
         label: Forward within three business days, capped free assistance
@@ -365,6 +366,7 @@ rules:
           Processor's then-current professional services rates. The
           Controller remains responsible for verifying the identity of the
           Data Subject and for the response.
+        parameter_values: {dsr_forwarding_business_days: 3}
       - kind: fallback
         rung: 2
         label: Forward within two business days, all reasonable assistance free
@@ -397,6 +399,7 @@ rules:
           Two business days is the shortest period support operations can
           meet across public holidays in Boston and Dublin. Do not agree a
           period in hours.
+        parameter_values: {dsr_forwarding_business_days: 2}
       - kind: acceptable_variant
         label: Prompt notification, no reply without instructions
         zone: green
@@ -416,6 +419,7 @@ rules:
           the Controller, and the Controller shall bear the Processor's
           reasonable costs of cooperation that goes beyond that
           functionality.
+        parameter_values: {dsr_forwarding_business_days: 7}
     parameters:
       - key: dsr_forwarding_business_days
         label: Business days to forward a Data Subject request received directly
@@ -677,6 +681,7 @@ rules:
           professional services rates. The Controller remains responsible for
           the assessment and for any consultation with a Supervisory
           Authority.
+        parameter_values: {dpia_free_assistance_hours: 8}
       - kind: fallback
         rung: 2
         label: Twenty hours of bespoke assistance included each year
@@ -708,6 +713,7 @@ rules:
           then-current professional services rates. The Controller remains
           responsible for the assessment and for any consultation with a
           Supervisory Authority.
+        parameter_values: {dpia_free_assistance_hours: 20}
       - kind: acceptable_variant
         label: Reasonable assistance at the Controller's cost
         zone: green
@@ -938,6 +944,7 @@ rules:
           (10) business days of a reasonable written request, and shall make
           it available to a competent Supervisory Authority on request, as
           required by Article 30(4).
+        parameter_values: {records_production_business_days: 30}
       - kind: acceptable_variant
         label: Record referenced by the Documentation and audit reports
         zone: green
@@ -952,6 +959,7 @@ rules:
           records relevant to the Controller's Personal Data, which may be
           supplied together with the Processor's current security
           documentation and audit reports.
+        parameter_values: {records_production_business_days: 30}
       - kind: acceptable_variant
         label: Record described by reference to Article 30(2) content
         zone: green
@@ -2226,6 +2234,7 @@ rules:
           Controller's sole remedy is to terminate the affected Services on
           written notice, without penalty, as its exclusive remedy for the
           objection.
+        parameter_values: {subprocessor_notice_days: 28}
       - kind: fallback
         rung: 1
         label: 60 days' notice
@@ -2276,6 +2285,7 @@ rules:
           Controller may object on reasonable data protection grounds, with
           termination of the affected Services as the Controller's exclusive
           remedy if the objection is not resolved.
+        parameter_values: {subprocessor_notice_days: 60}
       - kind: acceptable_variant
         label: Notice by posting to the list, deemed acceptance
         zone: green
@@ -2293,6 +2303,7 @@ rules:
           within that period on reasonable data protection grounds, in which
           case the Controller's remedy is limited to terminating the affected
           Services.
+        parameter_values: {subprocessor_notice_days: 30}
     parameters:
       - key: subprocessor_notice_days
         label: Notice before a new Sub-processor may process Personal Data

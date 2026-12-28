@@ -12,6 +12,8 @@ from app.workflows.review_pipeline import PipelineResult
 
 _PIPE_MODULE = "app.workflows.review_pipeline"
 _GATE_MODULE = "app.workflows.gate"
+_RESOLVER_MODULE = "app.services.approvals.resolver"
+_GEN_MODULE = "app.services.redline.generate"
 
 
 def _make_contract(contract_type: str = "nda") -> MagicMock:
@@ -80,6 +82,7 @@ def _make_pipeline(
         analysis=analysis,
         redlines=[],
         stance_mode="balanced",
+        review_run_id=uuid.uuid4(),
     )
 
 
@@ -91,12 +94,19 @@ def _gate_patches(run: MagicMock, contract: MagicMock | None = None):
     escalation-matrix context) and ``authority_repo`` (no escalation
     policies loaded — there is no seed data in these tests, which is exactly
     the "no approver configured" case the gate must still handle without
-    crashing or blocking).
+    crashing or blocking). Task 3.13 moved the approver-resolution helpers
+    (including the ``authority_repo`` import) out of gate.py into
+    app.services.approvals.resolver, so that is what's patched now.
     """
     contract = contract or MagicMock(context={})
     return (
         patch(
             f"{_GATE_MODULE}.review_run_repo.create_review_run",
+            new_callable=AsyncMock,
+            return_value=run,
+        ),
+        patch(
+            f"{_GATE_MODULE}.review_run_repo.get_review_run",
             new_callable=AsyncMock,
             return_value=run,
         ),
@@ -111,9 +121,21 @@ def _gate_patches(run: MagicMock, contract: MagicMock | None = None):
             return_value=contract,
         ),
         patch(
-            f"{_GATE_MODULE}.authority_repo.list_escalation_policies",
+            f"{_RESOLVER_MODULE}.authority_repo.list_escalation_policies",
             new_callable=AsyncMock,
             return_value=[],
+        ),
+        # Task 8.5: the gate now looks up an existing open exception by
+        # dedup_key for every non-green flag. ``session`` here is a bare
+        # AsyncMock, so an unpatched real call makes
+        # ``result.scalar_one_or_none()`` itself resolve to an AsyncMock
+        # method (returning an unawaited coroutine) instead of a plain
+        # None/row -- there is no seed data in these tests, so "no existing
+        # exception" is the correct fixed return value regardless.
+        patch(
+            f"{_GATE_MODULE}.exception_repo.get_open_exception_by_dedup_key",
+            new_callable=AsyncMock,
+            return_value=None,
         ),
     )
 
@@ -138,11 +160,11 @@ async def test_review_pipeline_e2e():
             return_value=contract,
         ),
         patch(
-            f"{_PIPE_MODULE}.routing.resolve",
+            f"{_GEN_MODULE}.routing.resolve_pinned",
             new_callable=AsyncMock,
         ) as mock_resolve,
         patch(
-            f"{_PIPE_MODULE}.clause_repo.get_clauses_for_contract",
+            f"{_GEN_MODULE}.clause_repo.get_clauses_for_contract",
             new_callable=AsyncMock,
             return_value=[],
         ),
@@ -152,7 +174,22 @@ async def test_review_pipeline_e2e():
             return_value=analysis,
         ),
         patch(
+            f"{_PIPE_MODULE}.review_run_repo.create_review_run",
+            new_callable=AsyncMock,
+            return_value=run,
+        ),
+        patch(
+            f"{_PIPE_MODULE}.analysis_repo.get_current_run",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
             f"{_GATE_MODULE}.review_run_repo.create_review_run",
+            new_callable=AsyncMock,
+            return_value=run,
+        ),
+        patch(
+            f"{_GATE_MODULE}.review_run_repo.get_review_run",
             new_callable=AsyncMock,
             return_value=run,
         ),
@@ -193,8 +230,8 @@ async def test_gate_escalates_on_red_zone():
     run = MagicMock()
     run.id = uuid.uuid4()
 
-    p1, p2, p3, p4 = _gate_patches(run)
-    with p1, p2, p3, p4:
+    p1, p2, p3, p4, p5, p6 = _gate_patches(run)
+    with p1, p2, p3, p4, p5, p6:
         session = AsyncMock()
         session.flush = AsyncMock()
         session.commit = AsyncMock()
@@ -217,8 +254,8 @@ async def test_gate_auto_applies_low_risk():
     run = MagicMock()
     run.id = uuid.uuid4()
 
-    p1, p2, p3, p4 = _gate_patches(run)
-    with p1, p2, p3, p4:
+    p1, p2, p3, p4, p5, p6 = _gate_patches(run)
+    with p1, p2, p3, p4, p5, p6:
         session = AsyncMock()
         session.flush = AsyncMock()
         session.commit = AsyncMock()

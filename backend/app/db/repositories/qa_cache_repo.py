@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.qa_cache import QACache
@@ -31,3 +31,12 @@ async def create_cached_answer(
     session.add(entry)
     await session.flush()
     return entry
+
+
+async def clear_for_contract(session: AsyncSession, contract_id: uuid.UUID) -> None:
+    """Delete every cached Q&A answer for *contract_id* (plan R1 fix item 2):
+    a promoted version's answers may differ from the previous version's, so
+    cached answers from before the promotion must not survive it.
+    """
+    await session.execute(delete(QACache).where(QACache.contract_id == contract_id))
+    await session.flush()

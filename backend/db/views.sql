@@ -265,10 +265,13 @@ LEFT JOIN LATERAL (
 -- ---------------------------------------------------------------------------
 -- 6. v_rule_usage
 --    How often each rule fires, by rung and playbook version (task 4.5;
---    plan section P3 "v_rule_usage view ... after P1-E, because decision
---    events currently carry the wrong rule key"). Only the flag side is
---    populated for now; a decision_event/playbook_exception join is a
---    different stream's data and is left as a later additive join.
+--    plan section P3). Only the flag side is populated here -- the view
+--    has no decision_event or playbook_exception join; neither is a LEFT
+--    JOIN that merely produces NULLs for now, despite what migration
+--    021's own docstring says. decision_event rows now carry rule_key,
+--    position_id and playbook_version_id for rule-keyed redlines, so that
+--    data exists to join on; adding the join is the analytics pillar's
+--    (S9) call, not something this view's current definition does.
 -- ---------------------------------------------------------------------------
 DROP VIEW IF EXISTS :"schema".v_rule_usage;
 CREATE VIEW :"schema".v_rule_usage AS

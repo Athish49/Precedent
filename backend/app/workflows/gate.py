@@ -28,23 +28,15 @@ from app.api.errors import AppError
 from app.db.models.analysis import Flag
 from app.db.models.exception import PlaybookException
 from app.db.repositories import (
-    authority_repo,
     contract_repo,
     exception_repo,
     playbook_repo,
     review_run_repo,
 )
 from app.schemas.analysis import FlagDTO
+from app.services.approvals.resolver import dedup_key, resolve_approver, resolve_for_flag
 from app.services.contract_analysis.scoring import max_zone_for_flags
-from app.services.playbook.routing import matches
 from app.workflows.review_pipeline import PipelineResult
-
-# playbook_plan.md section 2.3 / seed authority.yaml: the top legal approver.
-# A `block`-action red line must never route below this role (section 5.3's
-# gate table: "block red lines cannot be approved below the top legal
-# role"), so this key is forced directly rather than discovered through a
-# position or the escalation matrix.
-_GENERAL_COUNSEL_KEY = "general_counsel"
 
 # Section 5.3's gate table: yellow needs an approver but may still auto-run
 # once one signs off; red always escalates. (Red is handled as a special
@@ -75,207 +67,24 @@ def _quality_failure(pipeline: PipelineResult) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Approver resolution (playbook_plan.md sections 3.12 and 5.3)
+# Approver resolution (playbook_plan.md sections 3.12 and 5.3) — moved to
+# app/services/approvals/resolver.py (task 3.13; C7), which both this gate
+# and a later per-flag caller (task 3.14's ``operations``) share. Imported
+# above as ``resolve_approver``.
 # ---------------------------------------------------------------------------
 
 
-async def _flag_rule_context(
-    session: AsyncSession, flag: FlagDTO
-) -> tuple[uuid.UUID | None, str | None]:
-    """The flag's ``playbook_id`` and ``clause_type``, for matrix matching.
-
-    Ungoverned flags (``matched_rule_id`` is ``None``) still carry a
-    ``clause_type`` in ``detail`` — ``contract_analysis/service.py`` folds
-    it in there because the ``flag`` table has no ``clause_type`` column —
-    so they can still match a clause-scoped or global policy even with no
-    ``playbook_id`` to match on.
-    """
-    clause_type = flag.detail.get("clause_type") if isinstance(flag.detail, dict) else None
-    if flag.matched_rule_id is None:
-        return None, clause_type
-    rule = await playbook_repo.get_rule(session, flag.matched_rule_id)
-    if rule is None:
-        return None, clause_type
-    return rule.playbook_id, (rule.clause_type or clause_type)
-
-
-async def _block_red_line_override(
-    session: AsyncSession, flags: list[FlagDTO]
-) -> dict | None:
-    """A ``block`` red line forces ``general_counsel``, ahead of any position
-    or escalation-matrix lookup (sections 3.12 and 5.3)."""
-    for flag in flags:
-        if flag.red_line_id is None:
-            continue
-        red_line = await playbook_repo.get_red_line(session, flag.red_line_id)
-        if red_line is not None and red_line.action == "block":
-            role = await authority_repo.get_approver_role_by_key(session, _GENERAL_COUNSEL_KEY)
-            return {
-                "approver_role": _GENERAL_COUNSEL_KEY,
-                "approver_role_id": role.id if role is not None else None,
-                "sla_hours": role.default_sla_hours if role is not None else None,
-                "required_info": {},
-                "approver_source": "block_red_line",
-                "red_line_key": red_line.key,
-            }
-    return None
-
-
-async def _non_negotiable_override(session: AsyncSession, flags: list[FlagDTO]) -> dict | None:
-    """Task 2.2's evaluator already escalates a ``negotiable=False`` rule's
-    deviation to zone ``red`` outright, so a non-negotiable flag already
-    reaches here via the normal red-zone path. This override exists for the
-    narrower case the plan calls out explicitly: such a deviation must never
-    be resolved to anything less than the top legal role, the same way a
-    ``block`` red line is -- it cannot be "cleared" by a lower-tier position
-    or escalation-matrix approver, even if one would otherwise match."""
-    if not any(getattr(f, "non_negotiable", False) for f in flags):
-        return None
-    role = await authority_repo.get_approver_role_by_key(session, _GENERAL_COUNSEL_KEY)
-    return {
-        "approver_role": _GENERAL_COUNSEL_KEY,
-        "approver_role_id": role.id if role is not None else None,
-        "sla_hours": role.default_sla_hours if role is not None else None,
-        "required_info": {},
-        "approver_source": "non_negotiable",
-    }
-
-
-async def _position_approver(session: AsyncSession, flags: list[FlagDTO]) -> dict | None:
-    """A matched position's own ``approver_role_id`` takes precedence over
-    the escalation matrix (section 3.12: "A position's own approver_role_id
-    takes precedence over the matrix.")."""
-    for flag in flags:
-        if flag.position_id is None:
-            continue
-        position = await playbook_repo.get_rule_position(session, flag.position_id)
-        if position is None or position.approver_role_id is None:
-            continue
-        role = await authority_repo.get_approver_role(session, position.approver_role_id)
-        if role is not None:
-            return {
-                "approver_role": role.key,
-                "approver_role_id": role.id,
-                "sla_hours": role.default_sla_hours,
-                "required_info": {},
-                "approver_source": "position",
-            }
-    return None
-
-
-async def _red_line_approver(session: AsyncSession, flags: list[FlagDTO]) -> dict | None:
-    """A red line's own ``approver_role_id`` — a named approver for a
-    non-``block`` (``escalate``) red line — checked after the position and
-    before the matrix."""
-    for flag in flags:
-        if flag.red_line_id is None:
-            continue
-        red_line = await playbook_repo.get_red_line(session, flag.red_line_id)
-        if red_line is None or red_line.approver_role_id is None:
-            continue
-        role = await authority_repo.get_approver_role(session, red_line.approver_role_id)
-        if role is not None:
-            return {
-                "approver_role": role.key,
-                "approver_role_id": role.id,
-                "sla_hours": role.default_sla_hours,
-                "required_info": {},
-                "approver_source": "red_line",
-                "red_line_key": red_line.key,
-            }
-    return None
-
-
-def _policy_specificity(policy: Any) -> int:
-    return (1 if policy.playbook_id is not None else 0) + (
-        1 if policy.clause_type is not None else 0
-    )
-
-
-async def _escalation_matrix_approver(
-    session: AsyncSession,
-    flags: list[FlagDTO],
-    zone: str,
-    context: dict[str, Any],
-) -> dict | None:
-    """``authority_repo.list_escalation_policies`` (task 1.4), filtered to
-    the policies applicable to this zone and a flag's playbook/clause_type,
-    most specific match first and ties broken by priority (section 3.12:
-    "Most specific match wins; ties broken by priority").
-
-    ``list_escalation_policies`` itself only filters by exact equality (its
-    own docstring: "does not by itself implement the 'null means all'
-    fallback"), so the null-means-wildcard matching and specificity ranking
-    happen here, in Python, over the zone-filtered set.
-    """
-    policies = await authority_repo.list_escalation_policies(session, zone=zone)
-    if not policies:
-        return None
-
-    for flag in flags:
-        playbook_id, clause_type = await _flag_rule_context(session, flag)
-        candidates = [
-            policy
-            for policy in policies
-            if (policy.playbook_id is None or policy.playbook_id == playbook_id)
-            and (policy.clause_type is None or policy.clause_type == clause_type)
-            and matches(policy.conditions, context)
-        ]
-        if not candidates:
-            continue
-        candidates.sort(key=lambda p: (-_policy_specificity(p), -p.priority))
-        policy = candidates[0]
-        role = await authority_repo.get_approver_role(session, policy.approver_role_id)
-        if role is not None:
-            return {
-                "approver_role": role.key,
-                "approver_role_id": role.id,
-                "sla_hours": policy.sla_hours,
-                "required_info": policy.required_info,
-                "approver_source": "escalation_matrix",
-            }
-    return None
-
-
-async def _resolve_approver(
-    session: AsyncSession,
-    flags: list[FlagDTO],
-    worst_zone: str,
-    context: dict[str, Any],
-) -> dict:
-    """Resolve who approves a yellow/red decision.
-
-    Order: a ``block`` red line forces ``general_counsel`` outright; else a
-    matched position's own approver; else a red line's own named approver;
-    else the escalation matrix, most specific match first; else "no
-    approver configured" — the common case today, with no seed data loaded
-    (``playbook_implementation.md`` task 4.5's "Done when"). That last case
-    still returns a decision rather than crashing or blocking.
-    """
-    worst_flags = [f for f in flags if f.zone == worst_zone]
-
-    for resolver in (
-        _block_red_line_override,
-        _non_negotiable_override,
-        _position_approver,
-        _red_line_approver,
-    ):
-        result = await resolver(session, worst_flags)
-        if result is not None:
-            return result
-
-    result = await _escalation_matrix_approver(session, worst_flags, worst_zone, context)
-    if result is not None:
-        return result
-
-    return {
-        "approver_role": None,
-        "approver_role_id": None,
-        "sla_hours": None,
-        "required_info": {},
-        "approver_source": "none_configured",
-        "note": "no approver is configured for this zone",
-    }
+def _required_info_list(info: dict | list | None) -> list[str]:
+    """Normalise ``Approver.required_info`` to the JSON-list shape
+    ``playbook_exception.required_info`` carries (migration 029) -- the
+    same normalisation ``operations._required_info_list``/
+    ``workflow._required_info_items`` apply, kept as its own small copy
+    here since none of those three modules owns the other two."""
+    if isinstance(info, dict):
+        return list(info.keys())
+    if isinstance(info, list):
+        return list(info)
+    return []
 
 
 async def _create_approval_requests(
@@ -283,51 +92,125 @@ async def _create_approval_requests(
     contract_id: uuid.UUID,
     review_run_id: uuid.UUID,
     flags: list[FlagDTO],
-    reason: dict,
+    context: dict[str, Any],
+    *,
+    resolve_zone_override: dict[uuid.UUID, str] | None = None,
 ) -> list[PlaybookException]:
-    """Persist one ``playbook_exception`` request row (task 4.6) per distinct
-    ``(rule_key, clause_id)`` pair among the worst-zone flags.
+    """Persist one ``playbook_exception`` request row (task 4.6; reworked by
+    task 8.5/§R3+C7) per **every** non-green flag in ``flags``, each with
+    its own approver -- not just one shared approver for a worst-zone set,
+    which left yellow flags with no row at all whenever red was the worst
+    zone.
 
-    ``reason`` is the gate's own resolved-approver dict from
-    ``evaluate_gate`` step 2 (or the quality-failure-only branch): it
-    already carries ``approver_role_id``, ``sla_hours`` and
-    ``required_info`` for this decision, so every request row created here
-    shares that same resolution rather than re-deriving it per flag.
-    ``approver_role_id`` absent/``None`` means no approver could be
-    resolved -> the row is created ``unassigned`` rather than inventing a
-    role, per the task's "no approver configured" case.
+    A ``flag.detail["pre_approved"]`` flag (``contract_analysis/exceptions.py``;
+    C7) is skipped outright -- no request, no update.
+
+    Mirrors ``app.services.redline.operations._create_exception_for_acceptance``
+    (task 3.14) flag-by-flag: resolve through
+    ``app.services.approvals.resolver.resolve_for_flag``, compute
+    ``resolver.dedup_key`` with a freshly generated ``exception_id`` for the
+    lookup, and look up an open row (``requested``/``unassigned``/
+    ``approved``) via ``exception_repo.get_open_exception_by_dedup_key``.
+    Must stay byte-identical to that function's dedup_key inputs (same
+    ``rule_key``/``red_line_id``/``flag_id``/``clause_key``) so the gate's
+    own row and a later acceptance of the same flag dedupe against each
+    other rather than duplicate.
+
+    ``resolve_zone_override`` lets a caller (the quality-failure-only
+    branch) resolve the approver as if a green/None-zone flag were yellow,
+    without touching the real ``zone`` persisted on the row -- the same
+    "route it through the same per-flag lookup" rule 2.3's quality path
+    now follows, instead of its own separate resolution.
     """
-    worst_zone = reason.get("worst_zone")
-    worst_flags = [f for f in flags if worst_zone is not None and f.zone == worst_zone]
-    approver_role_id = reason.get("approver_role_id")
-    sla_hours = reason.get("sla_hours")
-    sla_due_at = datetime.now(UTC) + timedelta(hours=sla_hours) if sla_hours else None
-    required_info = reason.get("required_info") or {}
-    status = "requested" if approver_role_id is not None else "unassigned"
-
-    seen: set[tuple[str | None, uuid.UUID | None]] = set()
+    resolve_zone_override = resolve_zone_override or {}
+    now = datetime.now(UTC)
     created: list[PlaybookException] = []
-    for flag in worst_flags:
-        key = (flag.rule_key, flag.clause_id)
-        if key in seen:
+
+    for flag in flags:
+        if isinstance(flag.detail, dict) and flag.detail.get("pre_approved"):
             continue
-        seen.add(key)
+
+        override_zone = resolve_zone_override.get(flag.id)
+        resolve_flag = flag.model_copy(update={"zone": override_zone}) if override_zone else flag
+        approver = await resolve_for_flag(session, resolve_flag, context)
+
+        # The matched position's own ``rung`` column (distinct from
+        # ``ladder.rung_from_position``'s string-label formula, which needs
+        # an accepted redline's ``position`` label this per-flag path never
+        # has) -- None when the flag matched no position at all.
+        rung = None
+        if flag.position_id is not None:
+            position = await playbook_repo.get_rule_position(session, flag.position_id)
+            rung = position.rung if position is not None else None
+
+        sla_due_at = now + timedelta(hours=approver.sla_hours) if approver.sla_hours else None
+        required_info = _required_info_list(approver.required_info)
+        status = "requested" if approver.role_id is not None else "unassigned"
+        rationale = (
+            f"Deviation on rule {flag.rule_key} requires approval"
+            if flag.rule_key
+            else "Ungoverned deviation requires approval"
+        )
+
+        new_exception_id = uuid.uuid4()
+        key = dedup_key(
+            exception_id=new_exception_id,
+            rule_key=flag.rule_key,
+            red_line_id=flag.red_line_id,
+            flag_id=flag.id,
+            clause_key=flag.clause_key,
+        )
+
+        existing = await exception_repo.get_open_exception_by_dedup_key(session, contract_id, key)
+        if existing is not None and existing.status == "approved":
+            if existing.expires_at is not None and existing.expires_at <= now.date():
+                await exception_repo.materialize_expired_exceptions(session, now=now)
+                existing = None
+            else:
+                # Already approved and unexpired -- this deviation is
+                # covered, nothing new to request.
+                continue
+
+        if existing is not None:
+            # Deliberately narrow: an open row with this dedup_key may
+            # already be the *accept* side's row (``operations
+            # ._create_exception_for_acceptance``, which got there first),
+            # carrying ``position_id``/``zone``/``rationale`` for the
+            # actually-accepted rung -- a gate re-run must refresh only the
+            # fields it itself is authoritative for (the flag link,
+            # parameter values, the resolved approver/floor/SLA/required
+            # info, and status), never clobber that provenance.
+            existing.flag_id = flag.id
+            existing.parameter_values = flag.parameter_values or {}
+            existing.approver_role_id = approver.role_id
+            existing.floor_role_key = approver.floor_role_key
+            existing.sla_due_at = sla_due_at
+            existing.required_info = required_info
+            existing.status = status
+            if rung is not None:
+                existing.rung = rung
+            await session.flush()
+            created.append(existing)
+            continue
+
         exception = PlaybookException(
+            id=new_exception_id,
             contract_id=contract_id,
             review_run_id=review_run_id,
             flag_id=flag.id,
             rule_id=flag.matched_rule_id,
             rule_key=flag.rule_key,
             position_id=flag.position_id,
-            zone=flag.zone or worst_zone or "red",
-            approver_role_id=approver_role_id,
+            clause_key=flag.clause_key,
+            rung=rung,
+            dedup_key=key,
+            zone=flag.zone or "red",
+            parameter_values=flag.parameter_values or {},
+            approver_role_id=approver.role_id,
+            floor_role_key=approver.floor_role_key,
             sla_due_at=sla_due_at,
             required_info=required_info,
-            rationale=(
-                f"Deviation on rule {flag.rule_key} requires approval"
-                if flag.rule_key
-                else "Ungoverned deviation requires approval"
-            ),
+            rationale=rationale,
             status=status,
         )
         created.append(await exception_repo.create_exception(session, exception))
@@ -370,10 +253,14 @@ async def evaluate_gate(
     worst_zone = max_zone_for_flags(flags)
     quality_failure = _quality_failure(pipeline)
 
+    exception_flags: list[FlagDTO] = []
+    context: dict[str, Any] = {}
+    resolve_zone_override: dict[uuid.UUID, str] = {}
+
     if worst_zone in ("yellow", "red"):
         contract = await contract_repo.get_contract(session, pipeline.contract_id)
         context = (contract.context if contract is not None else None) or {}
-        approver = await _resolve_approver(session, flags, worst_zone, context)
+        approver = await resolve_approver(session, flags, worst_zone, context)
         decision = (
             "escalated"
             if (worst_zone == "red" or quality_failure)
@@ -384,13 +271,23 @@ async def evaluate_gate(
             "quality_failure": quality_failure,
             **approver,
         }
+        # §R3/C7 (task 8.5): a request row is created for *every*
+        # non-green flag, each with its own approver resolved below in
+        # ``_create_approval_requests`` -- not just the worst-zone subset,
+        # which left e.g. yellow flags with no row at all whenever red was
+        # the worst zone.
+        worst_zone_flags = [f for f in flags if f.zone == worst_zone]
+        exception_flags = [f for f in flags if f.zone in ("yellow", "red")]
 
         # Task 4.4: persist the resolved approver onto the worst-zone flags
         # themselves (migration 020's nullable `flag.approver_role_id`), so
         # a later reader (the approvals UI, task 4.6's approval requests)
         # doesn't have to re-run this whole resolution — it's already on
-        # the flag row that earned it.
-        worst_flag_ids = [f.id for f in flags if f.zone == worst_zone]
+        # the flag row that earned it. Scoped to the worst-zone subset only
+        # -- the shared ``approver`` above is this decision's one resolved
+        # approver, which is not necessarily what a non-worst-zone flag's
+        # own ``_create_approval_requests`` lookup will resolve to.
+        worst_flag_ids = [f.id for f in worst_zone_flags]
         if worst_flag_ids and approver.get("approver_role_id") is not None:
             await session.execute(
                 update(Flag)
@@ -399,34 +296,68 @@ async def evaluate_gate(
             )
     elif quality_failure:
         # No governed deviation reached yellow/red, but the redline itself
-        # failed its own quality check — still escalate, with no flag to
-        # resolve an approver from.
+        # failed its own quality check — still escalate. Route only the
+        # flags whose own redline actually failed the check (task 2.3),
+        # not every flag that happens to share the worst zone (which can
+        # be green, or even no zone at all) -- otherwise an approval
+        # request row gets created for an unrelated, unflagged clause.
         decision = "escalated"
+        quality_flag_ids = {
+            rdto.flag_id
+            for rdto in pipeline.redlines
+            if rdto.flag_id is not None and bool(rdto.rationale.get("interference_detected"))
+        }
+        exception_flags = [f for f in flags if f.id in quality_flag_ids]
+
+        contract = await contract_repo.get_contract(session, pipeline.contract_id)
+        context = (contract.context if contract is not None else None) or {}
+        # Decision for the owner (not specified in the plan): a quality
+        # failure must still reach a human even when the interfering
+        # flag's own zone is green (there is no yellow/red zone to route
+        # on otherwise), so such flags are resolved as if they were
+        # yellow for this lookup only -- their real `zone` on the
+        # persisted exception row (set in _create_approval_requests from
+        # `flag.zone`) is untouched.
+        resolve_flags = [
+            f.model_copy(update={"zone": "yellow"}) if f.zone in (None, "green") else f
+            for f in exception_flags
+        ]
+        resolve_zone_override = {
+            f.id: "yellow" for f in exception_flags if f.zone in (None, "green")
+        }
+        approver = await resolve_approver(session, resolve_flags, "yellow", context)
         reason = {
             "worst_zone": worst_zone,
             "quality_failure": True,
-            "approver_role": None,
-            "sla_hours": None,
-            "required_info": {},
-            "approver_source": "none_configured",
-            "note": "no approver is configured for this zone",
+            **approver,
         }
     else:
+        # "auto_applied" means only this: no approver is needed, so step 3
+        # below skips `_create_approval_requests` entirely. It is a
+        # `review_run.gate_decision` value and nothing more -- it does not
+        # write or change any redline's own `status`. 'auto_applied' is a
+        # value `ck_redline_status` permits, but no code path ever writes
+        # it to a redline row (see schemas/redline.py's RedlineDTO.status
+        # comment); nothing is "applied" to any redline by this branch.
         decision = "auto_applied"
         reason = {
             "worst_zone": worst_zone,
             "quality_failure": False,
         }
 
-    # 3. Task 4.6: persist one approval-request row (``playbook_exception``,
-    # ``status="requested"``) per (rule_key, clause) among the worst-zone
-    # flags, whenever the result isn't a clean auto-apply. The gate already
-    # resolved the approver/SLA/required-info above; previously that lived
-    # only in ``review_run.gate_reason``, invisible to any per-flag approval
-    # UI. One row per distinct (rule_key, clause_id) pair, not per flag, so
-    # two rules deviating on the same clause don't collide into one request.
+    # 3. Task 4.6/8.5: persist one approval-request row (``playbook_exception``)
+    # per non-green flag this decision concerns, whenever the result isn't
+    # a clean auto-apply -- each resolved and deduped on its own, per
+    # ``_create_approval_requests``'s docstring.
     if decision != "auto_applied":
-        await _create_approval_requests(session, pipeline.contract_id, run.id, flags, reason)
+        await _create_approval_requests(
+            session,
+            pipeline.contract_id,
+            run.id,
+            exception_flags,
+            context,
+            resolve_zone_override=resolve_zone_override,
+        )
 
     # 4. Persist the decision.
     run = await review_run_repo.complete_review_run(session, run, decision, reason)

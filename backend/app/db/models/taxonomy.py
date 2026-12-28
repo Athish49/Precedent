@@ -51,6 +51,15 @@ class ClauseFamily(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     synonyms: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     external_refs: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    # Nullable (migration 035, task 9.5): regex patterns that would
+    # plausibly appear in the first sentence of an untitled run-in child of
+    # this family, used by document_processing.clause_typing to retype a
+    # run-in orphan instead of letting it inherit an other/miscellaneous
+    # parent's type. Only seeded for the handful of families that actually
+    # show up as run-in children in practice (plan R5); every other family
+    # has ``None`` here, not an empty list, so "no patterns seeded" stays
+    # distinguishable from "seeded as empty".
+    presence_patterns: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -68,9 +77,7 @@ class ClauseIssue(Base):
     """
 
     __tablename__ = "clause_issue"
-    __table_args__ = (
-        UniqueConstraint("family_key", "key", name="uq_clause_issue_family_key"),
-    )
+    __table_args__ = (UniqueConstraint("family_key", "key", name="uq_clause_issue_family_key"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     family_key: Mapped[str] = mapped_column(

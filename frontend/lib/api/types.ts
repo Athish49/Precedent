@@ -33,7 +33,11 @@ export type RedlineStatus = 'proposed' | 'accepted' | 'rejected' | 'auto_applied
 export type RedlinePosition = 'preferred' | 'fallback';
 export type StanceMode = 'light' | 'balanced' | 'firm';
 export type AlertType = 'deadline' | 'renewal' | 'compliance_pass' | 'compliance_fail';
-export type GateDecision = 'auto_applied' | 'escalated';
+// Task 10.3 / backend `app/workflows/gate.py:45,52`: the gate's real
+// three-way decision is "auto_applied" | "needs_approval" | "escalated"
+// (yellow zone -> needs_approval, pending an approver; red -> escalated).
+// This type previously omitted the yellow-zone value entirely.
+export type GateDecision = 'auto_applied' | 'needs_approval' | 'escalated';
 export type VersionRelation = 'version' | 'amendment' | 'addendum';
 export type ObligationStatus = 'open' | 'met' | 'overdue';
 export type DraftSource = 'playbook' | 'frequency' | 'llm';
@@ -236,30 +240,86 @@ export interface AnalysisResult {
   risk: Risk;
 }
 
+// Mirrors `app.core.llm.schemas.redline.AlternativeProposal` /
+// `app.schemas.redline.AlternativeDTO` field-for-field: one ladder rung
+// offered alongside the primary redline, as serialised verbatim into
+// `redline.alternatives` (JSONB). `position_id`/`rung` are task 4.6;
+// `zone`/`approver_role_key`/`give_get`/`summary`/`internal_note` are task
+// 5.7 / N8's rung metadata.
+export interface AlternativeDTO {
+  label: string;
+  text: string;
+  position_id?: string | null;
+  rung?: number | null;
+  zone?: string | null;
+  approver_role_id?: string | null;
+  approver_role_key?: string | null;
+  give_get?: string | null;
+  summary?: string | null;
+  internal_note?: string | null;
+}
+
+// Mirrors `app.schemas.redline.RedlineDTO` (backend/app/schemas/redline.py).
 export interface Redline {
   id: string;
   contract_id: string;
-  clause_id: string;
+  // `clause_id: uuid.UUID | None` on the backend DTO -- nullable.
+  clause_id: string | null;
   flag_id?: string;
-  review_run_id?: string;
   stance_mode: StanceMode;
   position: RedlinePosition;
   replacement_text: string;
   tracked_changes: Record<string, unknown>;
-  alternatives: Record<string, unknown>[];
+  alternatives: AlternativeDTO[];
   explanation: string;
   counterparty_comment: string;
   rationale: Record<string, unknown>;
   status: RedlineStatus;
   created_at: string;
+
+  // -- Task 8.4 / plan §R3 "Effects of a decision" ------------------------
+  // The linked exception's (if any, via flag_id) effective_status --
+  // "approved" | "rejected" | "requested" | "unassigned" | "expired" |
+  // "withdrawn" -- or null/absent when this redline has no flag_id or the
+  // flag has no exception row. Not populated by a bare row read; only a
+  // route that resolves it sets it.
+  exception_status?: string | null;
+
+  // -- Task 5.11 / P2-J: quality signal, lifted from the persisted
+  // `rationale` dict (`interference_detected`/`validation_warnings`/
+  // `unanchored` keys) onto the DTO itself by a validator, so every
+  // existing response carries these for free.
+  interference_detected?: boolean;
+  validation_warnings?: unknown[] | null;
+  unanchored?: boolean;
+
+  // Plain columns on `Redline` (migrations 012 and 020/030).
+  position_id?: string | null;
+  objection_id?: string | null;
+  analysis_run_id?: string | null;
+  review_run_id?: string | null;
+
+  // Require a join (`Flag.detail["field_mismatches"]`, or the target
+  // `Clause` row's `page_start`/`page_end`) that a bare redline row alone
+  // cannot supply -- stay at their default/absent unless the route holding
+  // the associated Flag/Clause row populates them explicitly.
+  field_mismatches?: string[] | null;
+  page_start?: number | null;
+  page_end?: number | null;
 }
 
+// Mirrors `app.api.routes.repository.RedlineHistoryItem` (task 4.2) --
+// `GET /api/repository/contracts/{id}/redline-history` -- field-for-field:
+// `clause_type`/`position_offered`/`recommended_stance`/`outcome`/
+// `final_text`/`created_at`, all required keys (no pydantic defaults), with
+// `outcome`/`final_text` explicitly `str | None` -- present but nullable,
+// not optional.
 export interface RedlineHistoryItem {
   clause_type: string;
   position_offered: RedlinePosition;
   recommended_stance: StanceMode;
-  outcome: string;
-  final_text?: string;
+  outcome: string | null;
+  final_text: string | null;
   created_at: string;
 }
 

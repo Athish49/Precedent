@@ -1,11 +1,29 @@
 import uuid
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, Float, ForeignKey, Index, Integer, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+
+# Every value `clause_matching.match_clauses` (task 7.7) can put in a
+# `Match.method`, plus "new" for an unmatched clause (replace_clauses'
+# default when there is no match). Mirrors the matcher's actual method
+# strings exactly -- not the plan's §R2 prose list, which spells three of
+# these "fuzzy_type"/"fuzzy_any"/"fuzzy_local" and omits the children's
+# plain "fuzzy" (85-threshold) pass; see migration 031's docstring.
+_MATCH_METHODS = (
+    "new",
+    "hash",
+    "norm_hash",
+    "title",
+    "type_fuzzy",
+    "any_fuzzy",
+    "fuzzy",
+    "local",
+    "orphan",
+)
 
 
 class Clause(Base):
@@ -19,7 +37,18 @@ class Clause(Base):
         CheckConstraint(
             "type_source IN ('extract', 'dictionary', 'none')", name="ck_clause_type_source"
         ),
-        Index("ix_clause_contract_clause_key", "contract_id", "clause_key"),
+        # Added by migration 031 (task 7.8; plan §R2), replacing the
+        # non-unique ix_clause_contract_clause_key: a clause_key is only
+        # unique within one version (two different versions of the same
+        # contract can legitimately carry the same key for the same
+        # logical clause), never across the whole contract.
+        Index(
+            "uq_clause_version_clause_key", "contract_version_id", "clause_key", unique=True
+        ),
+        CheckConstraint(
+            "match_method IN (" + ", ".join(f"'{m}'" for m in _MATCH_METHODS) + ")",
+            name="ck_clause_match_method",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -82,6 +111,39 @@ class Clause(Base):
         Text, nullable=False, server_default="none", default="none"
     )
     text_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # New columns (migration 031; task 7.8; plan §R2 "hook and schema"):
+    # how `clause_key` was decided for this row. `match_score` is the
+    # matcher's score for that method (0.0 for "new"; NULL only for a row
+    # written by a caller that passed no `matches` at all, e.g. an older
+    # test double). `split_from_key` is set instead of a match when an
+    # unmatched new clause looks like a fragment split out of a longer
+    # previous one (`clause_matching.match_clauses`' split-annotation
+    # pass); it is a plain UUID, not a FK, since the previous clause's row
+    # no longer exists once this version's clauses are replaced.
+    match_method: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="new", default="new"
+    )
+    match_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    split_from_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # New column (migration 038; task 7.10; plan §U3, optional): a cached
+    # copy of `app.services.redline.glossary.defined_terms(text)`,
+    # computed once at ingest time by `pipeline.build_result` and written
+    # here by `clause_repo.replace_clauses`, analogous to `text_sha256`
+    # just above. Stored as `{term: [span_start, span_end]}` (JSON has no
+    # tuple type). Nullable: NULL means "not computed for this row" (a
+    # pre-7.10 row, written before this column existed); a clause that
+    # *was* run through `build_result` but defines no terms is stored as
+    # `{}`, not NULL -- see `clause_repo.replace_clauses`. (A caller that
+    # builds a `ClauseDraft` without going through `build_result` --
+    # e.g. an older test double -- also gets `{}` here, since
+    # `ClauseDraft.defined_terms` itself defaults to empty rather than
+    # `None`; in practice every real ingest goes through `build_result`,
+    # so this distinction does not arise outside tests.) N2's live
+    # glossary lookup (`app/services/redline/glossary.py`, used by
+    # `validators.py`/`generate.py`) never reads this column: it remains
+    # a from-scratch, on-the-fly, correctness-guaranteeing computation.
+    # This column is purely an optional cache for future readers.
+    defined_terms: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
 class ClauseEmbedding(Base):

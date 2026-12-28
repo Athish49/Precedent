@@ -1310,6 +1310,7 @@ rules:
           accordance with the Documentation and will not knowingly contain
           malicious code. Halcyon's sole remedy for a breach of this warranty
           is a credit of the Fees paid for the non-conforming Services.
+        parameter_values: {warranty_period_days: 90}
       - kind: acceptable_variant
         label: Materially-conforms wording with a defect-correction remedy
         zone: green
@@ -1510,7 +1511,8 @@ rules:
       - kind: fallback
         rung: 1
         label: $3M cyber, $1M general liability
-        zone: green
+        zone: yellow
+        approver_role: cfo
         summary: Reduced limits for a lower-risk Vendor, still with a certificate on request.
         give_get: Ask for the Vendor's actual policy limit in writing even where it exceeds this floor.
         language: >
@@ -1639,7 +1641,7 @@ rules:
       - name: $3M cyber, $1M general liability
         expected_outcome: fallback
         expected_position_rung: 1
-        expected_zone: green
+        expected_zone: yellow
         sample_text: >
           Vendor shall maintain cyber and technology errors and omissions
           cover of three million dollars and general liability cover of one

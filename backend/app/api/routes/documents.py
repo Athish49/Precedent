@@ -42,11 +42,11 @@ from app.schemas.documents import (
     UploadAcceptedResponse,
 )
 from app.services.document_processing.context_capture import (
-    validate_contract_type,
     validate_context,
+    validate_contract_type,
     validate_party_role,
 )
-from app.services.document_processing.ingest import create_contract, run_ingest
+from app.services.document_processing.ingest import create_contract, run_ingest, sweep_stale
 from app.services.document_processing.upload_validation import validate_upload
 
 router = APIRouter(tags=["documents"])
@@ -165,6 +165,11 @@ async def upload_document(
 
 @router.get("/documents/{contract_id}", response_model=DocumentDetailResponse)
 async def get_document(contract_id: uuid.UUID, session: SessionDep) -> DocumentDetailResponse:
+    # Lazy sweep (plan R1 fix item 8): a document-detail read is the most
+    # common way a stuck `processing`/`running` row gets noticed between
+    # startups, so sweep here before reading rather than only at startup.
+    await sweep_stale(session)
+
     contract_row = (
         await session.execute(select(Contract).where(Contract.id == contract_id))
     ).scalar_one_or_none()
@@ -359,11 +364,30 @@ async def reprocess_document(
     session: SessionDep,
     force: bool = Query(default=False),
 ) -> ReprocessAcceptedResponse:
+    # Lazy sweep (plan R1 fix item 8), before the pending check below reads
+    # `ingest_run` -- a dead run must not wedge reprocess in 409 forever.
+    await sweep_stale(session)
+
     contract_row = (
         await session.execute(select(Contract).where(Contract.id == contract_id))
     ).scalar_one_or_none()
     if contract_row is None:
         raise AppError(404, "not_found", "Contract not found")
+
+    current_version_id = contract_row.current_version_id
+
+    # R1 fix item 9 / U6: refuse while the current version's own ingest is
+    # still running, checked off `ingest_run` (not `contract.status`, which
+    # a reprocess itself also sets to "processing" -- this check is about
+    # whether an ingest is genuinely in flight right now).
+    if current_version_id is not None:
+        latest_run = await ingest_repo.latest_run(session, current_version_id)
+        if latest_run is not None and latest_run.status == "running":
+            raise AppError(
+                409,
+                "version_pending",
+                "The current version is still being processed.",
+            )
 
     has_flag = (
         await session.execute(select(Flag.id).where(Flag.contract_id == contract_id).limit(1))
@@ -381,18 +405,47 @@ async def reprocess_document(
             "This contract already has flags or redlines. Pass force=true to discard them.",
         )
 
-    if force:
-        # Task 5.6 / C6: delete the contract's `analysis_run` rows rather
-        # than `Flag`/`Redline` directly -- every flag/risk_score/redline
-        # row now carries a CASCADE FK to `analysis_run` (migrations
-        # 020-021), so this also removes the `risk_score` rows a prior
-        # version of this endpoint left behind (a real bug: it deleted
-        # flags and redlines but never risk scores, leaving a stale score
-        # for a contract whose flags were gone). `decision_event` has no
-        # FK to any of these and is deliberately never touched, so
-        # negotiation history survives a reprocess.
+    if force and current_version_id is not None:
+        # C8/U6 (collision): a prior version of this force path deleted
+        # every `analysis_run` for the whole contract, which cascades to
+        # every version's redlines -- including ones a reviewer already
+        # accepted or rejected. Scope the delete to the *current* version's
+        # runs only, and refuse outright if any non-`proposed` redline
+        # survives on one of them: decided work is never silently discarded.
+        decided_redline = (
+            await session.execute(
+                select(Redline.id)
+                .join(AnalysisRun, AnalysisRun.id == Redline.analysis_run_id)
+                .where(
+                    AnalysisRun.contract_id == contract_id,
+                    AnalysisRun.contract_version_id == current_version_id,
+                    Redline.status != "proposed",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if decided_redline is not None:
+            raise AppError(
+                409,
+                "decided_redlines",
+                "This version has accepted or rejected redlines. "
+                "Force cannot discard decided work.",
+            )
+
+        # Task 5.6 / C6: delete `analysis_run` rows rather than
+        # `Flag`/`Redline` directly -- every flag/risk_score/redline row
+        # carries a CASCADE FK to `analysis_run` (migrations 020-021), so
+        # this also removes the `risk_score` rows a prior version of this
+        # endpoint left behind. Scoped to this version's own runs (above),
+        # so only the `proposed` redlines on it are ever actually removed --
+        # the decided-redline check just above already refused otherwise.
+        # `decision_event` has no FK to any of these and is deliberately
+        # never touched, so negotiation history survives a reprocess.
         await session.execute(
-            AnalysisRun.__table__.delete().where(AnalysisRun.contract_id == contract_id)
+            AnalysisRun.__table__.delete().where(
+                AnalysisRun.contract_id == contract_id,
+                AnalysisRun.contract_version_id == current_version_id,
+            )
         )
 
     contract_row.status = "processing"

@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Text, func
+from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,8 +22,9 @@ class PlaybookException(Base):
     """An approved departure from the playbook (``playbook_plan.md`` section 3.13).
 
     ``status`` moves through ``requested`` -> ``approved`` / ``rejected`` /
-    ``expired``, so this table carries ``updated_at`` with ``onupdate`` like
-    the other mutable playbook tables, in addition to ``created_at``.
+    ``expired`` / ``withdrawn`` (migration 029; task 8.2; §R3), so this table
+    carries ``updated_at`` with ``onupdate`` like the other mutable playbook
+    tables, in addition to ``created_at``.
     """
 
     __tablename__ = "playbook_exception"
@@ -31,6 +32,21 @@ class PlaybookException(Base):
         Index("ix_playbook_exception_contract_id", "contract_id"),
         Index("ix_playbook_exception_rule_key", "rule_key"),
         Index("ix_playbook_exception_flag_id", "flag_id"),
+        # Migration 029 (task 8.2; §R3's dedup requirement): stops the same
+        # deviation producing a second open row. Scoped to "open" statuses
+        # only -- a withdrawn/rejected/expired row must not block a fresh
+        # request carrying the same key.
+        CheckConstraint(
+            "status IN ('requested', 'unassigned', 'approved', 'rejected', 'expired', 'withdrawn')",
+            name="ck_playbook_exception_status",
+        ),
+        Index(
+            "uq_playbook_exception_contract_dedup_open",
+            "contract_id",
+            "dedup_key",
+            unique=True,
+            postgresql_where=text("status IN ('requested', 'unassigned', 'approved')"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -63,6 +79,17 @@ class PlaybookException(Base):
         ForeignKey("flag.id", name="fk_playbook_exception_flag", ondelete="SET NULL"),
         nullable=True,
     )
+    # Migration 029 (task 8.2): denormalised from the linked flag/position so
+    # dedup_key and routing don't need a join. NULL when there is no
+    # flag_id/position_id to read it from (no FK of its own, matching
+    # flag.clause_key -- see that model's own comment).
+    clause_key: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    rung: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Migration 029 (task 8.2): the single source of truth for collapsing a
+    # repeat approval request into its existing open row -- see
+    # app/services/approvals/resolver.py::dedup_key for the exact formula
+    # this column's value must match.
+    dedup_key: Mapped[str] = mapped_column(Text, nullable=False)
     zone: Mapped[str] = mapped_column(Text, nullable=False)
     # Nullable (task 4.6): a gate-created ``requested`` row has nothing
     # agreed yet -- "agreed_text" only exists once someone actually accepts
@@ -80,9 +107,35 @@ class PlaybookException(Base):
     # this row -- no more "pending" placeholder string.
     approved_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Migration 029 (task 8.2): the decision audit trail task 8.3's workflow
+    # writes to. Backfilled from approved_by/approved_at for any row that
+    # predates this migration; a row's actual decision role (which may
+    # differ from the resolved approver_role_id -- e.g. general_counsel
+    # deciding on a floor override) is recorded separately in
+    # decided_role_key.
+    decided_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_role_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Migration 029 (task 8.2): set only when a block red line or a
+    # non-negotiable deviation forced the floor (resolver.Approver's own
+    # floor_role_key, mirrored here so a decided row still records why it
+    # could never route below that role).
+    floor_role_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Migration 029 / D8 (task 8.2, consumed by task 6.3): a green residual
+    # risk "suspends" an approval instead of withdrawing it -- these columns
+    # exist from this migration on, but nothing sets them until 6.3.
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspended_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     requested_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    required_info: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    # Migration 029 (task 8.2): a JSON *list* of strings (the frontend's
+    # GateReason.requiredInfo -- frontend/components/automations/gate-reason.ts:16
+    # -- and the escalation-matrix seed data -- e.g.
+    # seed/playbooks/data/halcyon/authority.yaml -- both read/write this as
+    # string[], never as an object), not the dict the pre-029 column type
+    # hint claimed.
+    required_info: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
     give_get_obtained: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[date | None] = mapped_column(Date, nullable=True)

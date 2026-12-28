@@ -35,24 +35,31 @@ async def summarize_diff(
     """LLM semantic summary of changes between two versions."""
     diff_result = await compare_versions(session, contract_id, v_a, v_b)
 
-    modified = [cd for cd in diff_result.clause_diffs if cd.change_type == "modified"]
-    modified_types = sorted({cd.clause_type for cd in modified})
+    # High-risk clause types (§R2 note, task 9.1): a wholly deleted clause
+    # is at least as significant as an edited one -- a deleted obligation
+    # or protection carries real legal weight -- so "modified" here means
+    # "clauses the reviewer should look at", not strictly change == "modified".
+    noteworthy = [cd for cd in diff_result.clauses if cd.change in ("modified", "deleted")]
+    modified_types = sorted({(cd.new or cd.old).clause_type for cd in noteworthy})
 
     lines = [
         f"Contract versions: v{diff_result.v_a_number} → v{diff_result.v_b_number}",
-        f"Total clauses: {len(diff_result.clause_diffs)}",
-        f"Modified clauses: {len(modified)}",
+        f"Total clauses: {len(diff_result.clauses)}",
+        f"Modified clauses: {len(noteworthy)}",
         "",
     ]
-    for cd in modified:
-        lines.append(f"## {cd.heading_text or cd.clause_type} (ordinal {cd.ordinal})")
+    for cd in noteworthy:
+        snap = cd.new or cd.old
+        lines.append(f"## {snap.heading_text or snap.clause_type} (ordinal {snap.ordinal})")
+        if cd.change == "deleted":
+            lines.append("  [DELETED] clause removed in the new version")
         for ch in cd.changes:
             if ch["op"] != "equal":
                 snippet = ch["text"][:200]
                 lines.append(f"  [{ch['op'].upper()}] {snippet!r}")
         lines.append("")
 
-    if not modified:
+    if not noteworthy:
         lines.append("(No clause-level modifications detected in the change set.)")
 
     user_content = "\n".join(lines)

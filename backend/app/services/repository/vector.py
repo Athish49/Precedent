@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.embeddings import embed
 from app.db.models.clause import Clause, ClauseEmbedding
+from app.db.models.contract import Contract
 
 
 class ClauseRow(Protocol):
@@ -93,6 +94,10 @@ async def precedent_search(
     """ANN cosine search over clause_embedding using pgvector.
 
     Returns the nearest clauses to query_text, optionally filtered by clause_type.
+    Only considers clauses belonging to each contract's CURRENT version (R1 fix
+    item 10, first bullet; plan section "X1"): without this, a contract with
+    multiple versions would surface duplicate/stale hits from older versions'
+    clauses alongside the current one.
 
     Args:
         query_text: Natural language query to embed and search against.
@@ -110,6 +115,8 @@ async def precedent_search(
     stmt = (
         select(ClauseEmbedding, Clause, distance.label("distance"))
         .join(Clause, ClauseEmbedding.clause_id == Clause.id)
+        .join(Contract, Contract.id == Clause.contract_id)
+        .where(Clause.contract_version_id == Contract.current_version_id)
         .order_by(distance)
         .limit(limit)
     )

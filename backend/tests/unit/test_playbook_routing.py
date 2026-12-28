@@ -29,7 +29,9 @@ from app.services.playbook.routing import (
     _party_role_matches,
     matches,
     merge_rule_strictness,
+    offerable_positions,
     resolve,
+    resolve_pinned,
     rules_by_clause_type,
 )
 
@@ -138,30 +140,47 @@ def _make_preferred_position(rule_id: uuid.UUID, language: str) -> SimpleNamespa
     )
 
 
-def _make_version(version: str) -> SimpleNamespace:
-    return SimpleNamespace(version=version)
+def _make_version(version: str, playbook_id: uuid.UUID | None = None) -> SimpleNamespace:
+    return SimpleNamespace(version=version, playbook_id=playbook_id)
 
 
 class _RepoFixture:
     """Wires ``playbook_repo.list_playbooks`` / ``get_version`` /
-    ``get_rules_with_children`` to a fixed scenario, keyed by playbook /
-    version id, so ``resolve()`` can be exercised without a real session.
+    ``get_rules_with_children`` / ``get_playbook`` to a fixed scenario,
+    keyed by playbook / version id, so ``resolve()`` and ``resolve_pinned()``
+    can be exercised without a real session.
     """
 
     def __init__(self, playbooks: list[MagicMock]) -> None:
         self.playbooks = playbooks
+        self.playbooks_by_id: dict[uuid.UUID, MagicMock] = {pb.id: pb for pb in playbooks}
         self.rules_by_version: dict[uuid.UUID, list[SimpleNamespace]] = {}
         self.version_by_id: dict[uuid.UUID, SimpleNamespace] = {}
 
-    def add_rules(self, playbook: MagicMock, rules: list[SimpleNamespace], version: str) -> None:
-        self.rules_by_version[playbook.current_version_id] = rules
-        self.version_by_id[playbook.current_version_id] = _make_version(version)
+    def add_rules(
+        self,
+        playbook: MagicMock,
+        rules: list[SimpleNamespace],
+        version: str,
+        version_id: uuid.UUID | None = None,
+    ) -> None:
+        """Register *rules* under *version_id* (defaulting to the playbook's
+        current version, as every pre-existing call site expects) so both
+        ``get_rules_with_children`` and ``get_version`` can find them, and
+        the version carries *playbook*'s id for ``resolve_pinned``'s lookup.
+        """
+        vid = version_id if version_id is not None else playbook.current_version_id
+        self.rules_by_version[vid] = rules
+        self.version_by_id[vid] = _make_version(version, playbook_id=playbook.id)
 
     async def _list_playbooks(self, _session: object) -> list[MagicMock]:
         return self.playbooks
 
     async def _get_version(self, _session: object, version_id: uuid.UUID) -> SimpleNamespace | None:
         return self.version_by_id.get(version_id)
+
+    async def _get_playbook(self, _session: object, playbook_id: uuid.UUID) -> MagicMock | None:
+        return self.playbooks_by_id.get(playbook_id)
 
     async def _get_rules_with_children(
         self, _session: object, version_id: uuid.UUID
@@ -175,6 +194,9 @@ class _RepoFixture:
         )
         self._stack.enter_context(
             patch(f"{_ROUTING_MODULE}.playbook_repo.get_version", new=self._get_version)
+        )
+        self._stack.enter_context(
+            patch(f"{_ROUTING_MODULE}.playbook_repo.get_playbook", new=self._get_playbook)
         )
         self._stack.enter_context(
             patch(
@@ -1206,6 +1228,42 @@ def test_merge_rule_strictness_non_negotiable_candidate_wins() -> None:
     assert merged.negotiable is False
 
 
+def test_merge_rule_strictness_non_negotiable_strips_winning_fallbacks() -> None:
+    """U7 (task 8.6): downgrading ``negotiable`` to False must not leave a
+    now-non-negotiable rule with 'fallback' positions still on the ladder —
+    there is nothing left to fall back to."""
+    base_rule = _make_rule("rk")
+    preferred = base_rule.positions[0]
+    fallback = _make_preferred_position(base_rule.id, "Fallback language")
+    fallback.kind = "fallback"
+    fallback.rung = 1
+    base_rule.positions = [preferred, fallback]
+    winning = _winning(base_rule)
+    winning.negotiable = True
+    assert any(p.kind == "fallback" for p in winning.positions)
+
+    candidate = _make_rule("rk")
+    candidate.negotiable = False
+    merged, tightened = merge_rule_strictness(winning, candidate)
+
+    assert "negotiable" in tightened
+    assert "positions" in tightened
+    assert merged.negotiable is False
+    assert [p.kind for p in merged.positions] == ["preferred"]
+
+
+def test_merge_rule_strictness_non_negotiable_candidate_no_fallbacks_on_winning() -> None:
+    """When *winning* already has no 'fallback' positions, downgrading
+    negotiable must not spuriously report a 'positions' change."""
+    winning = _winning(_make_rule("rk"))
+    winning.negotiable = True
+    candidate = _make_rule("rk")
+    candidate.negotiable = False
+    merged, tightened = merge_rule_strictness(winning, candidate)
+    assert tightened == ["negotiable"]
+    assert "positions" not in tightened
+
+
 def test_merge_rule_strictness_required_candidate_wins() -> None:
     winning = _winning(_make_rule("rk", required=False))
     candidate = _make_rule("rk", required=True)
@@ -1333,3 +1391,117 @@ async def test_resolve_overlay_looser_than_baseline_is_tightened() -> None:
     assert rule.source_playbook_name == "halcyon-hipaa-overlay"
     assert rule.required is True
     assert [rl.key for rl in rule.red_lines] == ["no_waiver_of_liability"]
+
+
+# ---------------------------------------------------------------------------
+# resolve_pinned() — task 8.1 / U5
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resolve_pinned_ignores_newer_published_version() -> None:
+    """A playbook's ``current_version_id`` has since moved on to a newer
+    published version; ``resolve_pinned`` must still resolve against the
+    exact (older) version id it was given, not the playbook's current one.
+    """
+    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
+    newer_version_id = base.current_version_id
+    older_version_id = uuid.uuid4()
+
+    fixture = _RepoFixture([base])
+    fixture.add_rules(base, [_make_rule("a.x", preferred_text="NEW")], "2.0")
+    fixture.add_rules(
+        base, [_make_rule("a.x", preferred_text="OLD")], "1.0", version_id=older_version_id
+    )
+
+    with fixture:
+        result = await resolve_pinned(session=object(), version_ids=[older_version_id], context={})
+
+    assert result.pinned_version_ids == [older_version_id]
+    assert newer_version_id not in result.pinned_version_ids
+    assert len(result.rules) == 1
+    assert result.rules[0].positions[0].language == "OLD"
+    assert result.rules[0].source_version == "1.0"
+    assert result.rules[0].source_playbook_name == "halcyon-baseline"
+
+
+@pytest.mark.asyncio
+async def test_resolve_pinned_merges_across_given_versions_by_precedence() -> None:
+    """Same claim-then-filter merge as ``resolve()``: the higher-precedence
+    pinned version's rule wins a shared ``rule_key``."""
+    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
+    agreement = _make_playbook(
+        "halcyon-saas-msa-vendor", layer="agreement", practice_area="saas_msa", precedence=20
+    )
+
+    fixture = _RepoFixture([base, agreement])
+    fixture.add_rules(base, [_make_rule("shared.key", preferred_text="BASE")], "1.0")
+    fixture.add_rules(agreement, [_make_rule("shared.key", preferred_text="AGREEMENT")], "1.0")
+
+    with fixture:
+        result = await resolve_pinned(
+            session=object(),
+            version_ids=[base.current_version_id, agreement.current_version_id],
+            context={},
+        )
+
+    assert len(result.rules) == 1
+    assert result.rules[0].positions[0].language == "AGREEMENT"
+    assert set(result.pinned_version_ids) == {base.current_version_id, agreement.current_version_id}
+
+
+@pytest.mark.asyncio
+async def test_resolve_pinned_unknown_version_id_skipped() -> None:
+    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
+    fixture = _RepoFixture([base])
+    fixture.add_rules(base, [_make_rule("a.x")], "1.0")
+
+    with fixture:
+        result = await resolve_pinned(session=object(), version_ids=[uuid.uuid4()], context={})
+
+    assert result.rules == []
+    assert result.pinned_version_ids == []
+    assert result.contract_type == ""
+    assert result.party_role == ""
+    assert result.paper_origin == ""
+
+
+# ---------------------------------------------------------------------------
+# offerable_positions() — task 8.1 / U5
+# ---------------------------------------------------------------------------
+
+
+def test_offerable_positions_none_rule_returns_empty() -> None:
+    assert offerable_positions(None, {}) == []
+
+
+def test_offerable_positions_reports_missing_keys() -> None:
+    """A fallback position's ``conditions`` names a context key the deal
+    never supplied: it is still offerable (fail-closed), but the missing
+    key is reported so the caller can flag it for human review."""
+    rule = _make_rule("a.x")
+    preferred = rule.positions[0]
+    fallback = _make_preferred_position(rule.id, "Fallback language")
+    fallback.kind = "fallback"
+    fallback.rung = 1
+    fallback.conditions = {"region": ["eu"]}
+    rule.positions = [preferred, fallback]
+
+    result = offerable_positions(rule, {})
+
+    assert [entry[0] for entry in result] == [preferred, fallback]
+    assert result[0][1] == []
+    assert result[1][1] == ["region"]
+
+
+def test_offerable_positions_excludes_present_but_mismatched_condition() -> None:
+    rule = _make_rule("a.x")
+    fallback = _make_preferred_position(rule.id, "Fallback language")
+    fallback.kind = "fallback"
+    fallback.rung = 1
+    fallback.conditions = {"region": ["eu"]}
+    rule.positions = [fallback]
+
+    result = offerable_positions(rule, {"region": "us"})
+
+    assert result == []

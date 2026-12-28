@@ -230,6 +230,7 @@ class RulePositionResponse(BaseModel):
     conditions: dict | None
     give_get: str | None
     internal_note: str | None
+    parameter_values: dict | None = None
     created_at: datetime
     updated_at: datetime
 

@@ -751,6 +751,7 @@ rules:
           completes privacy and security training at least once every twelve
           (12) months. Halcyon shall promptly revoke access for any person
           whose role no longer requires it.
+        parameter_values: {personnel_training_frequency_months: 360}
       - kind: fallback
         rung: 1
         label: Confidentiality and need-to-know, training on hire only
@@ -976,6 +977,7 @@ rules:
           its then-current professional services rates. Customer is solely
           responsible for verifying the identity of the Data Subject and for
           the content and timing of the response.
+        parameter_values: {dsr_forwarding_business_days: 10}
       - kind: fallback
         rung: 1
         label: Forward within five business days, first hour of assistance free
@@ -1017,6 +1019,7 @@ rules:
           Personal Data held in the production Services, and may charge for
           assistance beyond that at its then-current professional services
           rates.
+        parameter_values: {dsr_forwarding_business_days: 2}
       - kind: acceptable_variant
         label: Counterparty wording to the same effect
         zone: green
@@ -2524,6 +2527,7 @@ rules:
           Services that cannot reasonably be provided without the new
           Sub-processor, on written notice to Halcyon, with a pro-rata
           refund of prepaid Fees for the terminated Services.
+        parameter_values: {subprocessor_change_notice_days: 30}
       - kind: fallback
         rung: 1
         label: 30 days' notice, direct-notice channel required
@@ -2540,6 +2544,7 @@ rules:
           objection within thirty (30) days, Customer's sole remedy is to
           terminate the affected Services on written notice, with a pro-rata
           refund of prepaid Fees for those Services.
+        parameter_values: {subprocessor_change_notice_days: 30}
       - kind: fallback
         rung: 2
         label: 60 days' notice for a named-category change
@@ -2564,6 +2569,7 @@ rules:
           within thirty (30) days after the objection, Customer's sole
           remedy is to terminate the affected Services on written notice,
           with a pro-rata refund of prepaid Fees for those Services.
+        parameter_values: {subprocessor_change_notice_days: 60}
       - kind: acceptable_variant
         label: Counterparty wording to the same effect
         zone: green
@@ -2576,6 +2582,7 @@ rules:
           if the parties cannot resolve the objection, Controller's remedy
           is limited to termination of the Services affected by that
           Sub-processor, with a refund of Fees paid for the unused portion.
+        parameter_values: {subprocessor_change_notice_days: 30}
     parameters:
       - key: subprocessor_change_notice_days
         label: Days' advance notice of a new Sub-processor
@@ -3913,6 +3920,7 @@ rules:
           in the Agreement shall be up to three (3) times the annual Fees
           paid by Customer, but in no event more than five million US
           dollars (US$5,000,000) in the aggregate.
+        parameter_values: {dpa_breach_super_cap_multiple: 3}
       - kind: acceptable_variant
         label: Counterparty wording to the same effect
         zone: green

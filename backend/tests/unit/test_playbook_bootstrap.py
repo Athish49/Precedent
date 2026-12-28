@@ -239,6 +239,61 @@ async def test_bootstrap_creates_rules_from_corpus() -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_bootstrap_calls_batch_via_asyncio_to_thread() -> None:
+    """Task 1.7 / X4: gateway.call_batch polls synchronously -- run_bootstrap
+    must hand it to asyncio.to_thread rather than calling it directly."""
+    from app.services.playbook import bootstrap as svc
+
+    pb = _make_playbook()
+    draft = _make_version(pb.id, status="draft")
+    cid = uuid.uuid4()
+    clause_indem = _make_clause(cid, "indemnification", "Party A shall indemnify...")
+
+    mock_session = AsyncMock()
+
+    async def _mock_create_rule(session, playbook_id, clause_type, **kwargs):
+        rule = MagicMock(spec=PlaybookRule)
+        rule.id = uuid.uuid4()
+        rule.playbook_id = playbook_id
+        rule.clause_type = clause_type
+        return rule
+
+    _captured_positions, create_position_mock = _make_position_recorder()
+
+    with (
+        patch("app.services.playbook.bootstrap.playbook_repo.get_playbook", return_value=pb),
+        patch(
+            "app.services.playbook.bootstrap.clause_repo.get_clauses_for_contracts",
+            return_value=[clause_indem],
+        ),
+        patch(
+            "app.services.playbook.bootstrap.playbook_repo.list_versions",
+            return_value=[draft],
+        ),
+        patch(
+            "app.services.playbook.bootstrap.playbook_repo.list_rules_for_version",
+            return_value=[],
+        ),
+        patch(
+            "app.services.playbook.bootstrap.playbook_repo.create_rule",
+            side_effect=_mock_create_rule,
+        ),
+        patch(
+            "app.services.playbook.bootstrap.playbook_repo.create_rule_position",
+            create_position_mock,
+        ),
+        patch(
+            "app.services.playbook.bootstrap.asyncio.to_thread",
+            new=AsyncMock(return_value={}),
+        ) as mock_to_thread,
+    ):
+        await svc.run_bootstrap(mock_session, pb.id, [cid])
+
+    assert mock_to_thread.await_count == 1
+    assert mock_to_thread.await_args.args[0] is svc.gateway.call_batch
+
+
+@pytest.mark.asyncio
 async def test_bootstrap_skips_existing_clause_types() -> None:
     """Clause types that already have a rule in the draft version are not overwritten."""
     from app.services.playbook import bootstrap as svc

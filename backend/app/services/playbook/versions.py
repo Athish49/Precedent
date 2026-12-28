@@ -11,6 +11,7 @@ for task 4.10's test-case runner, which does not exist yet), and a
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -107,6 +108,33 @@ async def _resolve_rule_draft(session: AsyncSession, rule_id: uuid.UUID) -> Play
     if rule.playbook_version_id is not None:
         await _require_draft_version(session, rule.playbook_version_id)
     return rule
+
+
+def _validate_position_write(
+    *, zone: str, kind: str, approver_role_id: uuid.UUID | None, negotiable: bool | None
+) -> None:
+    """Write-time checks a CHECK constraint cannot express because they
+    depend on the owning rule, not just the row (task 8.6; plan U7).
+
+    A ``yellow`` rung has nowhere to escalate to without an approver, and a
+    rule the business has decided is non-negotiable (``negotiable is
+    False`` -- ``None`` means "not yet decided" and is left alone, per the
+    fail-safe rule: nothing here should start rejecting writes for the many
+    existing rules that have never set the flag) must not carry
+    ``fallback`` positions, since there is nothing to fall back to.
+    """
+    if zone == "yellow" and approver_role_id is None:
+        raise AppError(
+            400,
+            "yellow_position_needs_approver",
+            "A 'yellow' rule_position needs an approver_role_id",
+        )
+    if negotiable is False and kind == "fallback":
+        raise AppError(
+            400,
+            "non_negotiable_rule_has_fallback",
+            "A non-negotiable rule (negotiable=False) cannot have 'fallback' positions",
+        )
 
 
 async def _log_change(
@@ -211,7 +239,11 @@ async def run_tests_for_version(
     version = await _get_version_or_404(session, version_id)
     rules = await playbook_repo.get_rules_with_children(session, version_id)
     rows = _rules_with_playbook_key(version, rules)
-    return test_runner.run_rule_tests(rows, deterministic=deterministic)
+    # Task 1.7 / X4: run_rule_tests's non-deterministic path makes a
+    # blocking, sleep-polled model call; wrapped in asyncio.to_thread here
+    # (also covers the deterministic path, which is cheap) so this async
+    # function never blocks the event loop.
+    return await asyncio.to_thread(test_runner.run_rule_tests, rows, deterministic=deterministic)
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +334,10 @@ async def publish_draft(
 
     if not skip_test_run:
         rows = _rules_with_playbook_key(version, rules)
-        test_summary = test_runner.run_rule_tests(rows, deterministic=True)
+        # Task 1.7 / X4: deterministic=True here makes no model call, but
+        # run_rule_tests still runs its sync polling loop -- wrapped for
+        # consistency with run_tests_for_version above.
+        test_summary = await asyncio.to_thread(test_runner.run_rule_tests, rows, deterministic=True)
         if test_summary.pass_rate < pass_threshold:
             raise AppError(
                 400,
@@ -513,6 +548,12 @@ async def list_positions(session: AsyncSession, rule_id: uuid.UUID) -> list[Rule
 
 async def create_position(session: AsyncSession, rule_id: uuid.UUID, body: Any) -> RulePosition:
     rule = await _resolve_rule_draft(session, rule_id)
+    _validate_position_write(
+        zone=body.zone,
+        kind=body.kind,
+        approver_role_id=body.approver_role_id,
+        negotiable=rule.negotiable,
+    )
     position = await playbook_repo.create_rule_position(
         session,
         rule_id=rule_id,
@@ -546,6 +587,12 @@ async def update_position(session: AsyncSession, position_id: uuid.UUID, body: A
     rule = await _resolve_rule_draft(session, position.rule_id)
     old_value = _serialize(position)
     kwargs = body.model_dump(exclude_unset=True)
+    _validate_position_write(
+        zone=kwargs.get("zone", position.zone),
+        kind=kwargs.get("kind", position.kind),
+        approver_role_id=kwargs.get("approver_role_id", position.approver_role_id),
+        negotiable=rule.negotiable,
+    )
     updated = await playbook_repo.update_rule_position(session, position_id, **kwargs)
     if updated is None:
         raise AppError(404, "not_found", f"Position {position_id} not found")

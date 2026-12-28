@@ -33,6 +33,16 @@ class FlagDTO(BaseModel):
     # reads it off `FlagDTO`, which (with `from_attributes=True`) picks it
     # straight off the ORM `Flag` row's column once it exists on this DTO.
     non_negotiable: bool = False
+    # Task 1.6 / U10: the `flag` table has carried these columns since
+    # migration 020/021 (task 4.1/4.5), but FlagDTO never exposed them.
+    # Optional/defaulted for the same reason as `non_negotiable` above --
+    # existing callers constructing a FlagDTO without them keep working.
+    needs_review: bool = False
+    needs_judgment: bool = False
+    clause_key: uuid.UUID | None = None
+    clause_type: str | None = None
+    analysis_run_id: uuid.UUID | None = None
+    playbook_version_id: uuid.UUID | None = None
 
 
 class RiskDTO(BaseModel):
