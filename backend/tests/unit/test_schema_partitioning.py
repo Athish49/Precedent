@@ -82,6 +82,8 @@ _EXPECTED_TABLES = {
     "contract_party",
     "contract_signatory",
     "ingest_run",
+    # Added by migration 028 (task 1.2): own-organisation profile.
+    "org_profile",
 }
 
 # Views are created by hand-written SQL in migrations 004 and 009.

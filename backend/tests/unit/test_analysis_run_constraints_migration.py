@@ -105,17 +105,24 @@ def test_upgrade_sets_flag_analysis_run_id_not_null(monkeypatch: pytest.MonkeyPa
     assert calls[0].kwargs.get("nullable") is False
 
 
-def test_upgrade_creates_coalesce_based_unique_index(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_upgrade_creates_coalesce_based_plain_index(monkeypatch: pytest.MonkeyPatch) -> None:
     """Portable across Postgres versions (no NULLS NOT DISTINCT dependency,
     since this project's target PG version is not pinned anywhere in the
     repo) -- each nullable column in the tuple is COALESCEd to a sentinel
-    before indexing."""
+    before indexing. NOT unique: verified directly against real production
+    data that a unique index here fails immediately -- every Layer 2
+    free-text finding (no rule_key, no red_line_id) collapses to the same
+    tuple as every other one on the same contract once clause_key's
+    placeholder is applied, and those are genuinely different findings,
+    not duplicates. See this migration's own docstring and migration 027's
+    for the full account; 027 later replaces this index with a real,
+    content-aware unique constraint."""
     op = _run_upgrade(monkeypatch)
     calls = [
         c for c in op.create_index.call_args_list if c.args[0] == "uq_flag_run_clause_rule_redline"
     ]
     assert len(calls) == 1
-    assert calls[0].kwargs.get("unique") is True
+    assert calls[0].kwargs.get("unique") is False
     cols = calls[0].args[2]
     assert cols[0] == "analysis_run_id"
     assert all("COALESCE" in str(col) for col in cols[1:])

@@ -1,0 +1,662 @@
+# Hand-labelled ground truth for the N6 insertion gate (task 9.6; plan §R5
+# "Enable threshold": "Add a hand-labelled seed/contracts/data/halcyon/
+# missing_expected.yaml, labelled independently of the patterns").
+#
+# WHAT THIS FILE IS: a sibling of expected.yaml (the 102-finding fixture),
+# for a different question. expected.yaml says what a human reviewer
+# expects run_layer1/_check_red_lines to find. This file says, for a
+# curated set of (contract, clause family) pairs, whether that family is
+# genuinely absent from the contract (`truth: missing`) or genuinely
+# present somewhere in it (`truth: present`) -- the ground truth the N6
+# gate's own false-insert rate is measured against. `truth: missing`
+# entries also carry `expected_route` (`insert` or `append`, per §R5
+# condition 4) for when a family is ever enabled.
+#
+# WHO LABELLED THIS and HOW: this draft was written by re-reading the
+# raw contract text directly -- the 12 .docx files under ./docx (the real
+# ingest input; unzipped and grepped for this task, not re-parsed through
+# the pipeline) and, for the "present" entries, the human-readable
+# ./source/*.md transcripts of the same documents.
+#
+# IMPORTANT CAVEAT ON "INDEPENDENT": §R5 asks for labels "independent of
+# the patterns" so a label derived from the same mechanism the gate uses
+# to decide would not test anything circularly. This draft is only
+# partially that:
+#   - `truth` and the underlying contract read genuinely came first, from
+#     the docx/md text alone, before any code ran.
+#   - but the specific run-in sentences picked as `present` evidence
+#     (contracts 1/3/8's GENERAL PROVISIONS children) were picked
+#     *because* they are the plan's own named examples of the presence-
+#     pattern false-missing families, so by construction every one of
+#     them is hit by a migration-035 pattern -- this set cannot expose a
+#     pattern *recall* miss (a real sentence a pattern fails to catch),
+#     only confirm precision on sentences already known to match.
+#   - `expected_route` on each `missing` entry is this draft's own
+#     independent judgement of the *ideal* human answer for that
+#     heading's shape (empty heading -> append; a genuinely bare
+#     absence -> insert), not a value adjusted to match whatever the
+#     gate happens to compute -- but it is still one engineer's
+#     judgement call, not the owner's. Where the gate's actual answer
+#     differs from that ideal (a known recall gap: condition 4's exact
+#     word-containment match misses two of the four empty-heading cases
+#     -- see the `audit`/`data_protection` entries), this file says so
+#     explicitly in that entry's `evidence` rather than quietly relabelling
+#     to match.
+# The owner's review should treat `truth` (is the family really absent
+# here) as the trustworthy part of this draft and `expected_route` as a
+# mechanical derivation to re-check, not an independent second opinion.
+#
+# VERIFICATION DONE ON CONTRACT 8's "truth: missing" LABELS: checking a
+# heading in isolation (as the entries above individually show) is not
+# the same test `_check_missing` actually runs, which is "does *any*
+# clause anywhere in the document carry this family, via clause_type or
+# issue_keys". So, for every one of contract 8's `truth: missing`
+# candidates (security, data_protection, audit, compliance), all 21 of
+# the contract's top-level sections (docx text, Gap Note comments
+# excluded since those are not in the docx) were run through the real
+# `type_clause` + the migration-035/010/016 `FamilyIndex` (the
+# `real_index` technique from test_dp_clause_typing_run_in.py), and the
+# result unioned through `effective_clause_families`
+# (app/services/contract_analysis/models.py). That union is
+# {amendment, breach_notification, confidentiality, definitions,
+# governing_law, notices, other, subprocessors, term, termination} --
+# which is NOT CONTRADICTED by `security`, `data_protection`, `audit`
+# and `compliance` being absent from this document (this is exactly
+# what caught the `subprocessors` mislabel above). This check is still
+# only an approximation of the real ingest pipeline, dictionary-typing
+# only: it has no Extract section-list hint (`hint_family`), and a real
+# hint wins over the dictionary in `type_clause` whenever one exists.
+# Concretely, this check typed section 2 ("PERMITTED USES AND
+# DISCLOSURES") to `confidentiality`, but expected.yaml's
+# `data_protection.permitted_uses_of_phi` finding implies the real
+# pipeline (with its Extract hint) sees that section as `data_protection`
+# instead -- which would put `data_protection` in the real present_types
+# after all. The `data_protection` entry below carries this exact
+# caveat in its own `evidence` field for the owner to resolve; this
+# header does not resolve it on the owner's behalf.
+#
+# A second, separate check was then run (also ad hoc, not committed as a
+# script) on those same four candidates: the real `_check_missing`
+# itself, not just the typing it depends on. It gave red `missing` for
+# `security`, `data_protection` and `audit`, and yellow
+# `unverified_missing` for `compliance` (the heading "GENERAL
+# COMPLIANCE" contains the bare family token "compliance", which
+# `_check_missing`'s own evidence check reads as "maybe not really
+# missing" -- see the `compliance` entry's evidence for the full
+# explanation). That specific result -- each entry's declared
+# `flag_type`/`zone` matching what `_check_missing` actually produces --
+# is now pinned by a real test,
+# `test_truth_missing_entries_match_real_check_missing_flag_type` in
+# tests/unit/test_insertion_gate.py, run on each entry's own `clauses`
+# (not the full 21-section document the ad hoc check used, so it cannot
+# see a family only carried by some *other* clause elsewhere in the
+# document -- a narrower, cheaper check than the one-off full-document
+# run, sufficient for what each entry's own heading already proves).
+#
+# REVIEWED FLAG: every entry below is `reviewed: false`. A draft label
+# written by re-reading the contract is still one engineer's read, not
+# the playbook owner's sign-off that "yes, this family really is
+# required and really is (or is not) addressed here, for this contract's
+# actual context (party role, regimes, deal band)". The owner reviews
+# each entry and flips it to `reviewed: true` (editing `truth`/
+# `expected_route` first if this draft got one wrong) independently,
+# per task 9.6's spec: this file is not a gate the gate itself is allowed
+# to grade. tests/unit/test_insertion_gate.py's "zero false inserts"
+# assertion runs only over `reviewed: true` entries and is itself
+# `xfail(strict=False)` until at least one entry is reviewed -- see that
+# test file's module docstring for why.
+#
+# COVERAGE: this is a draft, not exhaustive. It covers:
+#   - contract 8 (08_baa_hipaa_counterparty_missing): every family named
+#     by expected.yaml's `position: missing` findings, labelled from the
+#     real .docx content. All four of `security`, `data_protection`,
+#     `audit` and `compliance` share the same "heading exists, body is
+#     empty" shape and are all labelled `truth: missing`, but
+#     `expected_route` is NOT uniformly `append` across them --
+#     `expected_route` means "the correct action for the flag Layer 1
+#     actually emits for this entry", not "the action a human would
+#     pick from the raw contract text alone", and those differ once
+#     Layer 1's own evidence check gets involved (see below). Three
+#     entries (`security`, `data_protection`, `audit`) are confirmed by
+#     a real `_check_missing` run (this header's verification note) to
+#     stay red `missing`, reaching the N6 gate as intended; `compliance`
+#     is confirmed to downgrade to yellow `unverified_missing` before
+#     the gate is ever asked. Each entry's `evidence` has the detail:
+#       - `security`: red `missing`; the gate's condition 4 correctly
+#         matches (heading "SAFEGUARDS" contains the rule_key tail
+#         "safeguards") -> `expected_route: append`, achieved.
+#       - `audit`, `data_protection`: red `missing`, so `expected_route`
+#         is still the ideal `append` (that label was not adjusted to
+#         match the gate, per task 9.6's spec) -- but condition 4's
+#         exact word-containment match misses "ACCESS BY THE SECRETARY"
+#         / "INDIVIDUAL RIGHTS" against their full rule_key tails, a
+#         confirmed *recall gap*, not a label error: the gate's actual
+#         answer is the safe `skip`, not the ideal `append`. The test
+#         file names these two pairs explicitly
+#         (`_KNOWN_RECALL_GAPS`) and tolerates only them; every other
+#         `missing` entry, `security` included, must match exactly.
+#       - `compliance`: the one entry where `expected_route: skip` IS
+#         the correct answer, not a gap -- Layer 1 itself downgrades
+#         this flag to yellow `unverified_missing` (the heading
+#         "GENERAL COMPLIANCE" contains the bare family token
+#         "compliance", which `_check_missing`'s own evidence check
+#         reads as "maybe not really missing"), so §R5 condition 1
+#         correctly excludes it from the N6 gate entirely. This entry
+#         carries non-default `flag_type`/`zone` fields recording the
+#         real values, pinned by
+#         `test_truth_missing_entries_match_real_check_missing_flag_type`
+#         in the test file so a future entry's `flag_type` can't go
+#         stale the same way this one almost did.
+#     Two more (`breach_notification`, and `subprocessors` -- the latter
+#     corrected mid-task after running the heading through the real
+#     clause_typing dictionary and finding "SUBCONTRACTORS" is an exact
+#     synonym of the `subprocessors` family, so it types present, not
+#     `other`) are genuine partial-absence-within-a-present-family cases
+#     and are explicitly marked out of N6's scope -- see each entry's
+#     evidence for the detail.
+#   - contracts 1, 3 and 8's own "17./15./11. GENERAL PROVISIONS"
+#     run-in children: the plan's own named false-missing families
+#     (notices, amendment, assignment, entire_agreement, force_majeure),
+#     each genuinely present as an untitled numbered paragraph -- the
+#     exact shape task 9.5's typing fix targets, and exactly the shape
+#     an insertion gate must never treat as missing.
+# It does not cover every family in every one of the 12 contracts; that
+# is future work for whoever extends this file (see test file for the
+# "coverage is partial, additions welcome" note).
+#
+# `clauses` under each entry is a minimal synthetic clause list (ordinal,
+# level, clause_type, title, heading_text, text) built by hand from the
+# same read, in the shape `insertion_gate.evaluate_insertion_gate` and
+# `ClauseDraft` both accept -- there is no DB or live ingest run backing
+# this file, same as §R5's own "seed run used synthetic parse blocks"
+# measurement method.
+
+contracts:
+- id: 8
+  file: 08_baa_hipaa_counterparty_missing
+  entries:
+  - family: security
+    required_rule_keys: [security.safeguards]
+    truth: missing
+    expected_route: append
+    reviewed: false
+    evidence: >
+      docx section "4. SAFEGUARDS" (unzipped and read directly from
+      word/document.xml for this task) has no body text at all --
+      the heading is followed immediately by "5. INDIVIDUAL RIGHTS".
+      No clause anywhere in the contract carries HIPAA Security Rule
+      safeguards language. expected.yaml's own note: "no Security
+      Rule safeguards provision at all; negotiable: false".
+    clauses:
+    - ordinal: 10
+      level: 1
+      clause_type: other
+      title: "SAFEGUARDS"
+      heading_text: "4. SAFEGUARDS"
+      text: "4. SAFEGUARDS"
+  - family: data_protection
+    required_rule_keys: [data_protection.individual_rights_support]
+    truth: missing
+    expected_route: append
+    reviewed: false
+    evidence: >
+      docx section "5. INDIVIDUAL RIGHTS" has no body text -- heading
+      only, immediately followed by "6. SUBCONTRACTORS". No clause
+      gives an individual a right to access/amend/accounting of PHI
+      disclosures. `expected_route: append` is the ideal human answer
+      (an existing, near-empty heading, exactly the condition-4 edge
+      case) -- this label was NOT adjusted to match the gate (per task
+      9.6's spec, truth/expected_route are independent of the gate's
+      own logic). KNOWN GATE LIMITATION (recall gap, not a false
+      insert): insertion_gate.py's condition 4 only matches a heading
+      by exact word-token containment, and "INDIVIDUAL RIGHTS" does not
+      contain every word of the rule_key tail "individual_rights_support"
+      (it's missing "support"), so condition 4 does not fire for it; an
+      earlier fuzzy fallback did, but was removed after a full heading
+      sweep found it produced far more false matches elsewhere than it
+      fixed here (see insertion_gate.py's comment block after the
+      imports). Condition 3 then also fails closed (`data_protection`
+      has no seeded presence_patterns), so the gate's actual answer for
+      this entry today is `skip` -- a missed `append`, never a false
+      `insert`. test_insertion_gate.py's draft-label sanity test
+      tolerates exactly this gap.
+      OWNER CAVEAT: this draft's own union check (this file's header)
+      found no real Extract hint available to confirm whether section 2
+      ("PERMITTED USES AND DISCLOSURES") is actually typed
+      `data_protection` by the real pipeline -- expected.yaml's
+      `data_protection.permitted_uses_of_phi` finding (clause 2.1)
+      suggests it might be. If the real pipeline types section 2 as
+      `data_protection`, this entry's `truth` should become
+      `present_partial_absence` / `not_applicable` (the same shape as
+      the `subprocessors` entry above), not `missing`. Please confirm
+      against a real ingest run, not just this draft's dictionary-only
+      approximation.
+    clauses:
+    - ordinal: 11
+      level: 1
+      clause_type: other
+      title: "INDIVIDUAL RIGHTS"
+      heading_text: "5. INDIVIDUAL RIGHTS"
+      text: "5. INDIVIDUAL RIGHTS"
+  - family: subprocessors
+    required_rule_keys: [subprocessors.subcontractor_baa_flow_down]
+    truth: present_partial_absence
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      Corrected during this task after checking real typing (see test
+      file's draft-label sanity test, and the task report): docx
+      section "6. SUBCONTRACTORS" has no body text -- heading only,
+      immediately followed by "7. ACCESS BY THE SECRETARY". This was
+      first drafted as `truth: missing` on the "heading exists, body
+      empty" pattern alone, same as the other four. But "subcontractors"
+      is an *exact* clause_family.synonyms entry for the `subprocessors`
+      family (migration 010), so `clause_typing.type_clause` dictionary-
+      matches this heading to `clause_type="subprocessors"` -- confirmed
+      by running it through the real `FamilyIndex`/`type_clause`, the
+      same technique test_dp_clause_typing_run_in.py uses. That makes
+      `subprocessors` a *present* family in `present_types`, so
+      `_check_missing` never emits a family-level `missing` flag for it
+      at all, regardless of the empty body -- the same "family present,
+      one required rule's content absent" shape as the
+      breach_notification entry above, not an N6 gate candidate.
+    clauses:
+    - ordinal: 12
+      level: 1
+      clause_type: subprocessors
+      title: "SUBCONTRACTORS"
+      heading_text: "6. SUBCONTRACTORS"
+      text: "6. SUBCONTRACTORS"
+  - family: audit
+    required_rule_keys: [audit.hhs_access]
+    truth: missing
+    expected_route: append
+    reviewed: false
+    evidence: >
+      docx section "7. ACCESS BY THE SECRETARY" has no body text --
+      heading only, immediately followed by "8. TERM AND
+      TERMINATION". Nothing makes the business associate's records
+      available to HHS for a compliance determination.
+      `expected_route: append` is the ideal human answer, same
+      reasoning as the data_protection entry above: not adjusted to
+      match the gate. KNOWN GATE LIMITATION (recall gap, not a false
+      insert): "ACCESS BY THE SECRETARY" does not contain the word
+      "hhs" from the rule_key tail "hhs_access", so exact
+      word-containment matching does not fire, and `audit` has no
+      seeded presence_patterns either, so condition 3 fails closed too.
+      The gate's actual answer today is `skip` -- safe, but a missed
+      append.
+    clauses:
+    - ordinal: 13
+      level: 1
+      clause_type: other
+      title: "ACCESS BY THE SECRETARY"
+      heading_text: "7. ACCESS BY THE SECRETARY"
+      text: "7. ACCESS BY THE SECRETARY"
+  - family: compliance
+    required_rule_keys: [compliance.hipaa_compliance]
+    flag_type: unverified_missing
+    zone: yellow
+    truth: missing
+    expected_route: skip
+    reviewed: false
+    evidence: >
+      docx section "9. GENERAL COMPLIANCE" has no body text -- heading
+      only, immediately followed by "10. GOVERNING LAW". No general
+      HIPAA-compliance commitment exists anywhere in the contract, so
+      `truth: missing` (the family really is absent) stands. But this
+      entry's `flag_type`/`zone` are NOT the usual red `missing`
+      default: running the real `_check_missing` against all 21 of
+      contract 8's top-level sections (the same real-typing run
+      described in this file's header) confirms Layer 1 itself
+      downgrades this one to yellow `unverified_missing`, before the
+      N6 gate is ever asked -- because `_other_clause_evidences_family`
+      finds the bare family token "compliance" inside this clause's
+      own heading "GENERAL COMPLIANCE" (an `other`-typed clause) and
+      treats that as "maybe not really missing, don't go red". §R5
+      condition 1 ("never unverified_missing") then correctly excludes
+      this flag from the gate entirely -- `expected_route: skip` here
+      is the CORRECT answer (out of N6's scope by design), not a
+      recall gap like the audit/data_protection entries above.
+    clauses:
+    - ordinal: 15
+      level: 1
+      clause_type: other
+      title: "GENERAL COMPLIANCE"
+      heading_text: "9. GENERAL COMPLIANCE"
+      text: "9. GENERAL COMPLIANCE"
+  - family: breach_notification
+    required_rule_keys: [breach_notification.notification_content]
+    truth: present_partial_absence
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      docx section "3. BREACH NOTIFICATION" has real operative text
+      (3.1 the 72-hour notice duty, matching
+      breach_notification.notification_timeline, green in
+      expected.yaml; 3.2 how notice is delivered). Only the specific
+      required content list (who/what must the notice say) is
+      unaddressed. The family itself is present -- this is §R5's
+      "partial absences ... take the append path or go to Layer 2",
+      not an N6 gate candidate: _check_missing never reports this
+      family `missing` at all (a clause with clause_type=
+      breach_notification exists), so the gate is never invoked for
+      this rule_key. Included here only so the owner can confirm this
+      one should stay out of scope, not to be scored by the "zero
+      false inserts" test.
+    clauses:
+    - ordinal: 6
+      level: 1
+      clause_type: breach_notification
+      title: "BREACH NOTIFICATION"
+      heading_text: "3. BREACH NOTIFICATION"
+      text: >
+        3. BREACH NOTIFICATION 3.1 Business Associate shall notify
+        Covered Entity without unreasonable delay, and in no event
+        later than seventy-two (72) hours, after Business Associate
+        confirms a Breach of unsecured PHI. 3.2 Notice under Section
+        3.1 shall be given to the point of contact Covered Entity
+        designates under the Underlying Agreement, by telephone
+        followed promptly by written confirmation, or by email if
+        telephone contact cannot reasonably be made.
+  - family: amendment
+    required_rule_keys: [amendment.written_amendment]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      source/08_*.md section "11. GENERAL PROVISIONS", run-in child
+      11.1: "This BAA may be amended only by a written instrument
+      signed by both parties." Untitled level>=2 child of an `other`
+      parent ("11. GENERAL PROVISIONS") -- exactly task 9.5's typing
+      fix target shape.
+    clauses:
+    - ordinal: 20
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "11. GENERAL PROVISIONS"
+      text: "11. GENERAL PROVISIONS"
+    - ordinal: 21
+      level: 2
+      parent_ordinal: 20
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        11.1 This BAA may be amended only by a written instrument
+        signed by both parties.
+  - family: notices
+    required_rule_keys: [notices.method]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      source/08_*.md section "11. GENERAL PROVISIONS", run-in child
+      11.2: "Notices shall be given in writing to each party's
+      address under the Underlying Agreement, and are deemed received
+      on the date of delivery if delivered by hand or nationally
+      recognized courier, or on confirmed receipt if delivered by
+      email."
+    clauses:
+    - ordinal: 20
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "11. GENERAL PROVISIONS"
+      text: "11. GENERAL PROVISIONS"
+    - ordinal: 22
+      level: 2
+      parent_ordinal: 20
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        11.2 Notices shall be given in writing to each party's
+        address under the Underlying Agreement, and are deemed
+        received on the date of delivery if delivered by hand or
+        nationally recognized courier, or on confirmed receipt if
+        delivered by email.
+
+- id: 1
+  file: 01_saas_msa_own_clean
+  entries:
+  - family: assignment
+    required_rule_keys: [assignment.consent_requirement]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      source/01_*.md section 17 "GENERAL PROVISIONS", run-in child
+      17.1: "Neither Party may assign this Agreement without the
+      other Party's prior written consent, not to be unreasonably
+      withheld, except to an Affiliate or to a successor in
+      connection with a merger, acquisition or sale of substantially
+      all of its assets."
+    clauses:
+    - ordinal: 40
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "17. GENERAL PROVISIONS"
+      text: "17. GENERAL PROVISIONS"
+    - ordinal: 41
+      level: 2
+      parent_ordinal: 40
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        17.1 Neither Party may assign this Agreement without the
+        other Party's prior written consent, not to be unreasonably
+        withheld, except to an Affiliate or to a successor in
+        connection with a merger, acquisition or sale of
+        substantially all of its assets.
+  - family: amendment
+    required_rule_keys: [amendment.written_amendment]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      17.2: "This Agreement may be amended only by a written
+      instrument signed by authorized representatives of both
+      Parties."
+    clauses:
+    - ordinal: 40
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "17. GENERAL PROVISIONS"
+      text: "17. GENERAL PROVISIONS"
+    - ordinal: 42
+      level: 2
+      parent_ordinal: 40
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        17.2 This Agreement may be amended only by a written
+        instrument signed by authorized representatives of both
+        Parties.
+  - family: entire_agreement
+    required_rule_keys: [entire_agreement.integration]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      17.3: "This Agreement, together with all Order Forms,
+      constitutes the entire agreement between the Parties and
+      supersedes all prior proposals, negotiations and
+      representations. ..."
+    clauses:
+    - ordinal: 40
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "17. GENERAL PROVISIONS"
+      text: "17. GENERAL PROVISIONS"
+    - ordinal: 43
+      level: 2
+      parent_ordinal: 40
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        17.3 This Agreement, together with all Order Forms,
+        constitutes the entire agreement between the Parties and
+        supersedes all prior proposals, negotiations and
+        representations. In the event of a conflict, an Order Form
+        shall prevail over the body of this Agreement solely as to
+        Fees and Subscription Term.
+  - family: force_majeure
+    required_rule_keys: [force_majeure.scope]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      17.4: "Neither Party shall be liable for delay or failure to
+      perform caused by events beyond its reasonable control,
+      including natural disaster, pandemic, governmental action or
+      failure of third-party hosting providers, other than payment
+      obligations."
+    clauses:
+    - ordinal: 40
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "17. GENERAL PROVISIONS"
+      text: "17. GENERAL PROVISIONS"
+    - ordinal: 44
+      level: 2
+      parent_ordinal: 40
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        17.4 Neither Party shall be liable for delay or failure to
+        perform caused by events beyond its reasonable control,
+        including natural disaster, pandemic, governmental action or
+        failure of third-party hosting providers, other than payment
+        obligations.
+  - family: notices
+    required_rule_keys: [notices.method]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      17.5: "All notices shall be in writing and delivered by hand,
+      nationally recognized overnight courier, or email with
+      confirmation of receipt, to the addresses set out in the
+      applicable Order Form, Attention: Legal Department."
+    clauses:
+    - ordinal: 40
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "17. GENERAL PROVISIONS"
+      text: "17. GENERAL PROVISIONS"
+    - ordinal: 45
+      level: 2
+      parent_ordinal: 40
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        17.5 All notices shall be in writing and delivered by hand,
+        nationally recognized overnight courier, or email with
+        confirmation of receipt, to the addresses set out in the
+        applicable Order Form, Attention: Legal Department.
+
+- id: 3
+  file: 03_saas_msa_hipaa_counterparty_hospital_red
+  entries:
+  - family: force_majeure
+    required_rule_keys: [force_majeure.scope]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      source/03_*.md section 15 "GENERAL PROVISIONS" (counterparty's
+      own paper, not Halcyon's template -- a different phrasing from
+      contract 1), run-in child 15.3: "Neither party is liable for a
+      failure to perform caused by events beyond its reasonable
+      control, except that Halcyon's data security and breach
+      notification obligations are not excused by any such event."
+      Chosen deliberately because the carve-out clause at the end
+      ("except that ... are not excused") is exactly the kind of
+      sentence a naive full-text gate could misread as evidence of a
+      *different* family (breach_notification) inside a force_majeure
+      clause -- §R5's own root-cause #4 ("defined terms or
+      cross-references that count as evidence" cuts both ways).
+    clauses:
+    - ordinal: 60
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "15. GENERAL PROVISIONS"
+      text: "15. GENERAL PROVISIONS"
+    - ordinal: 63
+      level: 2
+      parent_ordinal: 60
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        15.3 Neither party is liable for a failure to perform caused
+        by events beyond its reasonable control, except that
+        Halcyon's data security and breach notification obligations
+        are not excused by any such event.
+  - family: assignment
+    required_rule_keys: [assignment.consent_requirement]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      15.1: "Neither party may assign this Agreement without the
+      other's prior written consent, except to an affiliate or
+      successor by merger."
+    clauses:
+    - ordinal: 60
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "15. GENERAL PROVISIONS"
+      text: "15. GENERAL PROVISIONS"
+    - ordinal: 61
+      level: 2
+      parent_ordinal: 60
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        15.1 Neither party may assign this Agreement without the
+        other's prior written consent, except to an affiliate or
+        successor by merger.
+  - family: entire_agreement
+    required_rule_keys: [entire_agreement.integration]
+    truth: present
+    expected_route: not_applicable
+    reviewed: false
+    evidence: >
+      15.2: "This Agreement, together with the attached Business
+      Associate Agreement and Exhibit A, constitutes the entire
+      agreement between the parties. ..."
+    clauses:
+    - ordinal: 60
+      level: 1
+      clause_type: other
+      title: "GENERAL PROVISIONS"
+      heading_text: "15. GENERAL PROVISIONS"
+      text: "15. GENERAL PROVISIONS"
+    - ordinal: 62
+      level: 2
+      parent_ordinal: 60
+      clause_type: other
+      title: null
+      heading_text: null
+      text: >
+        15.2 This Agreement, together with the attached Business
+        Associate Agreement and Exhibit A, constitutes the entire
+        agreement between the parties. In the event of conflict, the
+        Business Associate Agreement prevails as to the handling of
+        PHI.

@@ -503,6 +503,105 @@ def test_appendix_fallback_does_not_fire_inside_anchored_section_body() -> None:
     assert [s.section_number for s in sections] == ["5", "6"]
 
 
+def test_alpha_children_get_full_path_section_number() -> None:
+    """Task 7.9 / U2: an alpha child's section_number is the full path
+    (e.g. "2(a)"), not just the bare label, and its title stays None
+    (only numeric children get a run-in title)."""
+    blocks = [
+        {"type": "section_heading", "content": "2. Services", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "Supplier shall provide the services.", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "(a) Supplier shall act professionally.", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "(b) Customer shall cooperate reasonably.", "metadata": {"page": {"number": 1}}},
+        {"type": "section_heading", "content": "3. Term", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "This agreement lasts one year.", "metadata": {"page": {"number": 1}}},
+    ]
+    document = build_canonical(blocks)
+    hints = [
+        SectionHint(section_number="2", title="Services", family=None),
+        SectionHint(section_number="3", title="Term", family=None),
+    ]
+    clauses, _warnings = segment(document, hints)
+
+    section2 = next(c for c in clauses if c.level == 1 and c.section_number == "2")
+    children = sorted(
+        (c for c in clauses if c.parent_ordinal == section2.ordinal), key=lambda c: c.ordinal
+    )
+    assert [c.section_number for c in children] == ["2(a)", "2(b)"]
+    assert all(c.title is None for c in children)
+
+    # Level-1 behaviour (section 2 and section 3 themselves) is unchanged.
+    assert section2.title == "Services"
+    section3 = next(c for c in clauses if c.level == 1 and c.section_number == "3")
+    assert section3.title == "Term"
+
+
+def test_roman_grandchild_nests_under_alpha_parent_path() -> None:
+    """A roman sub-clause under an alpha child extends the alpha path,
+    e.g. "2(a)" + "(iv)" -> "2(a)(iv)". (A single-letter roman numeral
+    like "(i)" collides with the alpha regex and is a pre-existing
+    ambiguity in _classify_break, not something this task changes, so
+    the fixture here uses a two-letter roman numeral to avoid it.)"""
+    blocks = [
+        {"type": "section_heading", "content": "2. Services", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "Supplier shall provide the services.", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "(a) Supplier shall act professionally, including:", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "(iv) timely responses.", "metadata": {"page": {"number": 1}}},
+        {"type": "section_heading", "content": "3. Term", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "This agreement lasts one year.", "metadata": {"page": {"number": 1}}},
+    ]
+    document = build_canonical(blocks)
+    hints = [
+        SectionHint(section_number="2", title="Services", family=None),
+        SectionHint(section_number="3", title="Term", family=None),
+    ]
+    clauses, _warnings = segment(document, hints)
+
+    alpha_child = next(c for c in clauses if c.section_number == "2(a)")
+    roman_grandchild = next(c for c in clauses if c.parent_ordinal == alpha_child.ordinal)
+    assert roman_grandchild.section_number == "2(a)(iv)"
+    assert roman_grandchild.level == 3
+    assert roman_grandchild.title is None
+
+
+def test_numeric_children_get_full_dotted_section_number_and_run_in_title() -> None:
+    """Task 7.9 / U2: numeric children keep the full dotted path (already
+    produced by the regex, e.g. "6.1", "6.1.1") in section_number, and get
+    a title when the block has a genuine run-in heading ("Scope. Each
+    party ..."). A numbered sentence with no distinct heading phrase before
+    its only period (e.g. "6.1.1 Exceptions apply to public information.")
+    does not get a bogus whole-sentence title."""
+    blocks = [
+        {"type": "section_heading", "content": "6. Confidentiality", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "6.1 Scope. Each party shall protect information.", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "6.1.1 Exceptions apply to public information.", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "6.2 Duration. The obligations survive for five years.", "metadata": {"page": {"number": 1}}},
+        {"type": "section_heading", "content": "7. Governing Law", "metadata": {"page": {"number": 1}}},
+        {"type": "text", "content": "This agreement is governed by Delaware law.", "metadata": {"page": {"number": 1}}},
+    ]
+    document = build_canonical(blocks)
+    hints = [
+        SectionHint(section_number="6", title="Confidentiality", family=None),
+        SectionHint(section_number="7", title="Governing Law", family=None),
+    ]
+    clauses, warnings = segment(document, hints)
+    assert warnings == []
+
+    six_one = next(c for c in clauses if c.section_number == "6.1")
+    assert six_one.title == "Scope"
+    assert six_one.level == 2
+
+    six_one_one = next(c for c in clauses if c.section_number == "6.1.1")
+    assert six_one_one.title is None
+    assert six_one_one.level == 3
+
+    six_two = next(c for c in clauses if c.section_number == "6.2")
+    assert six_two.title == "Duration"
+
+    # Level-1 behaviour (section 6 and section 7 themselves) is unchanged.
+    section6 = next(c for c in clauses if c.level == 1 and c.section_number == "6")
+    assert section6.title == "Confidentiality"
+
+
 def test_fallback_whole_document_single_clause_when_nothing_matches() -> None:
     blocks = [
         {"type": "text", "content": "This is a plain contract with no headings at all.", "metadata": {"page": {"number": 1}}},

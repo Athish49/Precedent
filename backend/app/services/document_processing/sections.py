@@ -9,7 +9,12 @@ from __future__ import annotations
 import re
 import string
 
-from app.services.document_processing.types import Block, CanonicalDocument, ClauseDraft, SectionHint
+from app.services.document_processing.types import (
+    Block,
+    CanonicalDocument,
+    ClauseDraft,
+    SectionHint,
+)
 
 _ALPHA_RE = re.compile(r"^\(([a-zA-Z])\)\s*")
 _ROMAN_RE = re.compile(r"^\(([ivxlcdmIVXLCDM]{2,})\)\s*")
@@ -18,6 +23,12 @@ _WITNESS_RE = re.compile(r"^\s*IN WITNESS WHEREOF", re.IGNORECASE)
 _NO_NUMBER_FALLBACK_RE = re.compile(
     r"^(\d+(?:\.\d+)*)[.\-):]\s*([^.\n:]{1,80}?)[.:]"
 )
+# Run-in heading after a numeric child's own number (e.g. "6.1 Scope. Each
+# party ..." -> "Scope"), applied to the block text *after* the matched
+# number+separator. Mirrors _NO_NUMBER_FALLBACK_RE's title group so numeric
+# children get the same short-run-in-title treatment as level-1 fallback
+# sections.
+_RUN_IN_CHILD_TITLE_RE = re.compile(r"^\s*([^.\n:]{1,80}?)[.:]")
 
 _HEADING_TYPES = {"heading", "section_heading"}
 
@@ -206,6 +217,20 @@ def _find_signature_start(kept: list[Block], after_char: int) -> int | None:
     return None
 
 
+def _run_in_child_title(remainder: str) -> str | None:
+    m = _RUN_IN_CHILD_TITLE_RE.match(remainder)
+    if m is None:
+        return None
+    # A real run-in heading is "Title. Body continues ..." -- require body
+    # text after the heading period/colon, or a lazy match with only one
+    # terminator in the whole sentence (e.g. "Exceptions apply to public
+    # information.") would swallow the entire sentence as a bogus "title".
+    if not remainder[m.end() :].strip():
+        return None
+    title = m.group(1).strip()
+    return title or None
+
+
 def _classify_break(
     block: Block, section_number: str | None, stack: list[dict]
 ) -> tuple[int, str, str, int] | None:
@@ -371,18 +396,31 @@ def segment(
             classified = _classify_break(block, hint.section_number, stack)
             if classified is None:
                 continue
-            depth, kind, label, _match_end = classified
+            depth, kind, label, match_end = classified
             char_pos = block.char_start
             while len(stack) >= depth:
                 popped = stack.pop()
                 if popped["node"]["char_end"] is None or popped["node"]["char_end"] == end:
                     popped["node"]["char_end"] = char_pos
             parent_node = stack[-1]["node"]
+            if kind == "numeric":
+                # The regex already captured the full dotted path (e.g.
+                # "6.1.1") relative to the document, not just this level.
+                child_section_number = label
+                child_title = _run_in_child_title(block.text[match_end:])
+            else:
+                # alpha/roman labels are single components (e.g. "a",
+                # "i"): build the full path by nesting under the parent's
+                # own path, e.g. "2" + "(a)" -> "2(a)", "2(a)" + "(i)" ->
+                # "2(a)(i)".
+                parent_number = parent_node.get("section_number") or ""
+                child_section_number = f"{parent_number}({label})"
+                child_title = None
             child_node = {
                 "level": depth,
                 "parent": parent_node,
-                "section_number": None,
-                "title": None,
+                "section_number": child_section_number,
+                "title": child_title,
                 "heading_text": None,
                 "char_start": char_pos,
                 "char_end": end,

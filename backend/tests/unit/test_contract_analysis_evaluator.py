@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from types import SimpleNamespace
 
+from app.services.contract_analysis import parameter_values as param_values
 from app.services.contract_analysis.evaluator import (
     ExtractedClause,
     evaluate_finding,
@@ -29,14 +30,16 @@ def _parameter(
     yellow_limit=24,
     allowed_values=None,
     context_overrides=None,
+    value_type: str = "number",
+    unit: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
         rule_id=uuid.uuid4(),
         key=key,
         label=key.replace("_", " "),
-        value_type="number",
-        unit=None,
+        value_type=value_type,
+        unit=unit,
         direction=direction,
         preferred_value=preferred_value,
         green_limit=green_limit,
@@ -267,6 +270,128 @@ def test_no_green_limit_set_has_no_green_zone() -> None:
     param = _parameter(direction="lower_is_better", green_limit=None, yellow_limit=24)
     assert zone_for_parameter(param, 1) == "yellow"
     assert zone_for_parameter(param, 25) == "red"
+
+
+# ---------------------------------------------------------------------------
+# zone_for_parameter — duration_days unit handling (task 1.5 / plan §R7
+# "S2 bug"): parameter_values.parse_parameter_value always parses a
+# duration to a day count, so a parameter declared ``unit: months`` with
+# limits authored in months (e.g. the seed's
+# personnel_training_frequency_months: green_limit=12, yellow_limit=999)
+# must have its day count converted back to months before comparison, or a
+# compliant 12-month clause (360 days) zones yellow against a green_limit
+# of 12.
+# ---------------------------------------------------------------------------
+
+
+def test_duration_days_unit_months_12_months_is_green() -> None:
+    param = _parameter(
+        value_type="duration_days",
+        unit="months",
+        direction="lower_is_better",
+        preferred_value=12,
+        green_limit=12,
+        yellow_limit=999,
+    )
+    parsed = param_values.parse_parameter_value("12 months", param.value_type, param.unit)
+    day_count = param_values.worst_case(parsed, param.direction)
+    assert day_count == 360  # the unconverted bug value
+    assert zone_for_parameter(param, day_count) == "green"
+
+
+def test_duration_days_unit_months_bare_number_round_trips() -> None:
+    """With ``unit: months`` declared, a bare number (no unit word in the
+    text) is parsed against the declared unit, so it should round-trip
+    exactly through the days-and-back conversion."""
+    param = _parameter(
+        value_type="duration_days",
+        unit="months",
+        direction="lower_is_better",
+        green_limit=12,
+        yellow_limit=999,
+    )
+    parsed = param_values.parse_parameter_value("12", param.value_type, param.unit)
+    assert param_values.worst_case(parsed, param.direction) == 360
+    assert zone_for_parameter(param, param_values.worst_case(parsed, param.direction)) == "green"
+
+    parsed_sentinel = param_values.parse_parameter_value("999", param.value_type, param.unit)
+    sentinel_value = param_values.worst_case(parsed_sentinel, param.direction)
+    assert zone_for_parameter(param, sentinel_value) == "yellow"
+
+
+def test_duration_days_unit_months_year_phrasing_is_a_known_residual() -> None:
+    """Residual limitation, not fixed by this task: ``parameter_values``'
+    month=30-day / year=365-day approximation means "1 year" (365 days)
+    converts back to 12.17 months, just over ``green_limit: 12`` months, so
+    a compliant one-year training cadence zones yellow rather than green.
+    This is strictly safer than the pre-fix behaviour (it was red before,
+    comparing the raw 365-day count against a limit of 12), so it is left
+    as-is per the fail-safe direction rule rather than special-cased here.
+    """
+    param = _parameter(
+        value_type="duration_days",
+        unit="months",
+        direction="lower_is_better",
+        green_limit=12,
+        yellow_limit=999,
+    )
+    parsed = param_values.parse_parameter_value("1 year", param.value_type, param.unit)
+    day_count = param_values.worst_case(parsed, param.direction)
+    assert zone_for_parameter(param, day_count) == "yellow"
+
+
+def test_duration_days_unit_months_18_months_is_yellow() -> None:
+    param = _parameter(
+        value_type="duration_days",
+        unit="months",
+        direction="lower_is_better",
+        preferred_value=12,
+        green_limit=12,
+        yellow_limit=999,
+    )
+    parsed = param_values.parse_parameter_value("18 months", param.value_type, param.unit)
+    day_count = param_values.worst_case(parsed, param.direction)
+    assert zone_for_parameter(param, day_count) == "yellow"
+
+
+def test_duration_days_unit_days_is_unchanged() -> None:
+    """Regression: a parameter whose unit is already days (or unset) must
+    not be divided by anything."""
+    param = _parameter(
+        value_type="duration_days",
+        unit="days",
+        direction="lower_is_better",
+        green_limit=30,
+        yellow_limit=60,
+    )
+    assert zone_for_parameter(param, 30) == "green"
+    assert zone_for_parameter(param, 45) == "yellow"
+    assert zone_for_parameter(param, 61) == "red"
+
+    param_no_unit = _parameter(
+        value_type="duration_days",
+        unit=None,
+        direction="lower_is_better",
+        green_limit=30,
+        yellow_limit=60,
+    )
+    assert zone_for_parameter(param_no_unit, 30) == "green"
+
+
+def test_duration_days_unit_business_days_is_unchanged() -> None:
+    """Regression: business-day parameters are never day-converted by
+    parameter_values in the first place, so the evaluator must not divide
+    them either (gdpr_overlay's data-subject-request parameters)."""
+    param = _parameter(
+        value_type="duration_days",
+        unit="business days",
+        direction="higher_is_better",
+        green_limit=3,
+        yellow_limit=1,
+    )
+    assert zone_for_parameter(param, 3) == "green"
+    assert zone_for_parameter(param, 1) == "yellow"
+    assert zone_for_parameter(param, 0) == "red"
 
 
 # ---------------------------------------------------------------------------

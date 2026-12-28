@@ -409,7 +409,10 @@ def test_phrase_red_line_char_offsets_contract_level() -> None:
     assert f.char_end == 500 + in_clause_start + len("unlimited liability")
 
 
-def test_multiple_phrase_occurrences_produce_multiple_flags() -> None:
+def test_multiple_phrase_occurrences_merge_into_one_flag_with_spans() -> None:
+    """Task 1.1 / X0: two occurrences of the same red line on the same
+    clause must not produce two rows sharing (analysis_run_id, dedup_key)
+    -- they collapse into one flag with one span per occurrence."""
     contract_id = uuid.uuid4()
     red_line = _red_line("conf-no-obligation", "phrase", {"any": ["no obligation"]})
     rule = _rule("confidentiality", red_lines=[red_line])
@@ -417,7 +420,18 @@ def test_multiple_phrase_occurrences_produce_multiple_flags() -> None:
     clause = _clause("confidentiality", text=text)
     flags = run_layer1(contract_id, clauses=[clause], resolved_rules={"confidentiality": rule})
     prohibited = [f for f in flags if f.flag_type == "prohibited"]
-    assert len(prohibited) == 2
+    assert len(prohibited) == 1
+    f = prohibited[0]
+    spans = f.detail["spans"]
+    assert len(spans) == 2
+    first_occurrence = text.index("no obligation")
+    second_occurrence = text.index("no obligation", first_occurrence + 1)
+    assert spans[0]["char_start"] == first_occurrence
+    assert spans[1]["char_start"] == second_occurrence
+    assert all(s["matched_text"] == "no obligation" for s in spans)
+    # The flag's own char_start/char_end are the first occurrence's.
+    assert f.char_start == first_occurrence
+    assert f.char_end == first_occurrence + len("no obligation")
 
 
 def test_multiple_red_lines_each_flagged() -> None:

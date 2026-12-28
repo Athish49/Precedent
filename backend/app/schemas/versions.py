@@ -14,14 +14,27 @@ class ChangeDTO(BaseModel):
     new_end: int
 
 
-class ClauseDiffDTO(BaseModel):
+class ClauseSnapshotDTO(BaseModel):
     clause_id: uuid.UUID
     clause_type: str
     heading_text: str | None
+    title: str | None
+    section_number: str | None
     ordinal: int
+    level: int
+    text: str
     char_start: int
     char_end: int
-    change_type: str
+
+
+class ClauseComparisonDTO(BaseModel):
+    clause_key: uuid.UUID
+    change: str
+    renumbered: bool
+    old: ClauseSnapshotDTO | None
+    new: ClauseSnapshotDTO | None
+    parent_key: uuid.UUID | None
+    level: int
     changes: list[ChangeDTO]
 
 
@@ -31,8 +44,9 @@ class VersionDiffResponse(BaseModel):
     v_b: uuid.UUID
     v_a_number: int
     v_b_number: int
-    clause_diffs: list[ClauseDiffDTO]
-    global_changes: list[ChangeDTO]
+    clauses: list[ClauseComparisonDTO]
+    match_method: str
+    summary_counts: dict[str, int]
 
 
 class VersionSummaryRequest(BaseModel):

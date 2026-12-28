@@ -126,6 +126,14 @@ async def create_rule(
     if body.playbook_version_id is not None:
         await versions._require_draft_version(session, body.playbook_version_id)
     scalars = body.model_dump(exclude={"positions", "red_lines"})
+    if body.positions:
+        for p in body.positions:
+            versions._validate_position_write(
+                zone=p.zone,
+                kind=p.kind,
+                approver_role_id=p.approver_role_id,
+                negotiable=body.negotiable,
+            )
     rule = await playbook_repo.create_rule(session, playbook_id=playbook_id, **scalars)
     if body.positions:
         await playbook_repo.sync_rule_positions(
@@ -196,6 +204,13 @@ async def update_rule(
                     old_value=_jsonable(old_value), new_value=_jsonable(kwargs[field]),
                 )
     if body.positions is not None:
+        for p in body.positions:
+            versions._validate_position_write(
+                zone=p.zone,
+                kind=p.kind,
+                approver_role_id=p.approver_role_id,
+                negotiable=rule.negotiable,
+            )
         before = await playbook_repo.list_rule_positions(session, rule.id)
         old_value = [versions._serialize(p) for p in before]
         await playbook_repo.sync_rule_positions(

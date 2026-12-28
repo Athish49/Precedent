@@ -318,6 +318,39 @@ async def test_upsert_updates_existing_rows_in_place(monkeypatch: pytest.MonkeyP
     assert any(p.language == "Updated language." for p in db.positions.values())
 
 
+async def test_loader_persists_position_parameter_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 8.7 / plan U9: a ``Position.parameter_values`` set in the seed
+    (``{param_key: value}``) reaches the created ``rule_position`` row
+    unchanged, and a position that leaves it unset persists it as ``None``."""
+    db = _db_with_references()
+    session = _patch_repos(monkeypatch, db)
+
+    extra = Position.model_validate(
+        {
+            "kind": "acceptable_variant",
+            "label": "Variant",
+            "zone": "green",
+            "summary": "A variant position with no parsed parameter value.",
+            "language": "Some unrelated clause text.",
+        }
+    )
+    rule = _rule(extra_positions=[extra])
+    rule.positions[0] = rule.positions[0].model_copy(
+        update={"parameter_values": {"liability_cap_months": 12}}
+    )
+    header = _header("halcyon-saas-msa-vendor")
+    seed = _seed([_loaded_playbook(header, [rule])])
+
+    report = await load.run_load(seed, session=session)
+    assert report.ok
+
+    preferred_row = next(p for p in db.positions.values() if p.kind == "preferred")
+    assert preferred_row.parameter_values == {"liability_cap_months": 12}
+
+    variant_row = next(p for p in db.positions.values() if p.kind == "acceptable_variant")
+    assert variant_row.parameter_values is None
+
+
 async def test_upsert_resolves_objection_recommended_position_within_playbook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

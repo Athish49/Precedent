@@ -45,6 +45,14 @@ class ClauseDraft:
     type_source: str = "none"    # extract | dictionary | none
     issue_keys: tuple[str, ...] = ()
     anchored: bool = True        # False if found by the fallback rule
+    # New field (task 7.10; plan §U3 "defined terms at ingest"). Populated by
+    # ``pipeline.build_result`` from ``app.services.redline.glossary
+    # .defined_terms(text)`` -- (term, span_start, span_end) triples, in the
+    # order that function's dict iterates. Empty by default (no terms
+    # found, or not yet computed by an older caller/test fixture). A tuple
+    # of tuples rather than a dict so this frozen dataclass stays hashable,
+    # consistent with ``issue_keys`` above.
+    defined_terms: tuple[tuple[str, int, int], ...] = ()
 
 
 @dataclass(frozen=True)

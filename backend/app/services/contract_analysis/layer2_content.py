@@ -1306,6 +1306,8 @@ def _extraction_to_flag(
         detail["field_mismatches"] = verification["field_mismatches"]
     if result.needs_judgment and result.reason:
         detail.setdefault("judgment_note", result.reason)
+    if result.all_parameter_values:
+        detail["all_parameter_values"] = result.all_parameter_values
 
     flag = AnalysisFlag(
         contract_id=contract_id,

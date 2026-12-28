@@ -89,6 +89,15 @@ class Flag(Base):
         CheckConstraint("zone IN ('green','yellow','red')", name="ck_flag_zone"),
         Index("ix_flag_contract_id", "contract_id"),
         Index("ix_flag_clause_id", "clause_id"),
+        # Replaces migration 021's COALESCE-based
+        # `uq_flag_run_clause_rule_redline` (migration M1 / task 1.1; plan
+        # X0): that index's COALESCE sentinels made two NULL rule_keys (or
+        # two NULL red_line_ids, etc.) collide with each other even when
+        # they were genuinely different findings, and it had no way to
+        # keep more than one match of the same red line on the same clause.
+        # `dedup_key` is computed in Python (`flag_dedup.dedup_key`) before
+        # every insert, so this index is a plain, portable unique index.
+        UniqueConstraint("analysis_run_id", "dedup_key", name="uq_flag_run_dedup_key"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -158,7 +167,10 @@ class Flag(Base):
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     non_negotiable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     needs_judgment: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    dedup_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Nullable until migration 021; backfilled and tightened to NOT NULL by
+    # migration M1 (task 1.1; plan X0) alongside `uq_flag_run_dedup_key`
+    # above. Written by `flag_dedup.dedup_key` on every insert.
+    dedup_key: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

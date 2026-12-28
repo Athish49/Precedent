@@ -10,7 +10,9 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 
 from app.api.errors import AppError
-from app.schemas.analysis import AnalysisResult, RiskDTO
+from app.core.config import get_settings
+from app.schemas.analysis import AnalysisResult, FlagDTO, RiskDTO
+from app.services.contract_analysis.evaluator import ExtractedClause, evaluate_finding
 from app.services.contract_analysis.models import AnalysisFlag
 from app.services.contract_analysis.scoring import WEIGHTS_VERSION
 
@@ -82,6 +84,23 @@ def _mock_session() -> AsyncMock:
     session = AsyncMock()
     session.commit = AsyncMock()
     return session
+
+
+def _input_hash_kwargs(contract) -> dict:
+    """Task 8.9 / U11: the extra `_compute_input_hash` inputs `analyze()`
+    now threads through, computed the exact same way `analyze()` does --
+    `derive_party_role_detail` short-circuits to the bare
+    `contract.party_role` attribute whenever it's truthy (every `_contract()`
+    fixture here is a MagicMock, so that attribute auto-vivifies to a
+    stable, truthy child mock without ever touching the session), so tests
+    that pre-compute a "matching_hash" before calling `analyze()` can reuse
+    `contract.party_role` directly instead of awaiting the real function."""
+    return {
+        "contract_context": contract.context,
+        "party_role": contract.party_role,
+        "counterparty_id": contract.counterparty_id,
+        "exception_reuse_enabled": get_settings().exception_reuse_enabled,
+    }
 
 
 def _run(contract_id: uuid.UUID, *, input_hash: str | None = None) -> SimpleNamespace:
@@ -467,6 +486,65 @@ def test_compute_input_hash_falls_back_to_text_without_sha256() -> None:
     )
 
 
+def test_compute_input_hash_changes_with_contract_context() -> None:
+    """Task 8.9 / U11: `contract.context` now feeds `input_hash`, so a
+    context edit (e.g. a deal_value_band change that flips which fallback
+    rungs are permitted -- `evaluator.py`'s context-conditions check) is
+    never cache-hit back as an identical, stale run."""
+    from app.services.contract_analysis.service import _compute_input_hash
+
+    resolved = SimpleNamespace(rules=[])
+    clause = SimpleNamespace(id=uuid.uuid4(), text="Same text.", text_sha256="hash")
+
+    hash_a = _compute_input_hash([clause], resolved, "own", contract_context={"tier": "gold"})
+    hash_b = _compute_input_hash([clause], resolved, "own", contract_context={"tier": "silver"})
+    hash_same = _compute_input_hash([clause], resolved, "own", contract_context={"tier": "gold"})
+
+    assert hash_a != hash_b
+    assert hash_a == hash_same
+
+
+def test_compute_input_hash_changes_with_party_role_counterparty_and_reuse_setting() -> None:
+    """The other three task 8.9 / U11 additions each change the hash too."""
+    from app.services.contract_analysis.service import _compute_input_hash
+
+    resolved = SimpleNamespace(rules=[])
+    clause = SimpleNamespace(id=uuid.uuid4(), text="Same text.", text_sha256="hash")
+    base_hash = _compute_input_hash(
+        [clause],
+        resolved,
+        "own",
+        party_role="vendor",
+        counterparty_id=uuid.UUID(int=1),
+        exception_reuse_enabled=False,
+    )
+
+    assert base_hash != _compute_input_hash(
+        [clause],
+        resolved,
+        "own",
+        party_role="customer",
+        counterparty_id=uuid.UUID(int=1),
+        exception_reuse_enabled=False,
+    )
+    assert base_hash != _compute_input_hash(
+        [clause],
+        resolved,
+        "own",
+        party_role="vendor",
+        counterparty_id=uuid.UUID(int=2),
+        exception_reuse_enabled=False,
+    )
+    assert base_hash != _compute_input_hash(
+        [clause],
+        resolved,
+        "own",
+        party_role="vendor",
+        counterparty_id=uuid.UUID(int=1),
+        exception_reuse_enabled=True,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Re-run semantics — run-scoped, history-preserving (task 4.3)
 # ---------------------------------------------------------------------------
@@ -553,7 +631,8 @@ async def test_analyze_reuses_completed_run_with_matching_input_hash() -> None:
         # exactly the way the service does, from the same clause/resolve
         # fixtures this test supplies.
         matching_hash = service._compute_input_hash(
-            [clause], resolve_mock.return_value, contract.paper_origin
+            [clause], resolve_mock.return_value, contract.paper_origin,
+            **_input_hash_kwargs(contract),
         )
         prior_run = _run(contract_id, input_hash=matching_hash)
         prior_run.status = "completed"
@@ -605,7 +684,8 @@ async def test_analyze_cache_hit_returns_the_stored_assessments_and_needs_review
         from app.services.contract_analysis import service
 
         matching_hash = service._compute_input_hash(
-            [clause], resolve_mock.return_value, contract.paper_origin
+            [clause], resolve_mock.return_value, contract.paper_origin,
+            **_input_hash_kwargs(contract),
         )
         prior_run = _run(contract_id, input_hash=matching_hash)
         prior_run.status = "completed"
@@ -673,7 +753,8 @@ async def test_analyze_cache_hit_with_no_stored_detail_falls_back_to_empty() -> 
         from app.services.contract_analysis import service
 
         matching_hash = service._compute_input_hash(
-            [clause], resolve_mock.return_value, contract.paper_origin
+            [clause], resolve_mock.return_value, contract.paper_origin,
+            **_input_hash_kwargs(contract),
         )
         prior_run = _run(contract_id, input_hash=matching_hash)
         prior_run.status = "completed"
@@ -769,6 +850,542 @@ async def test_analyze_commits_after_persist() -> None:
     session.commit.assert_awaited_once()
 
 
+# ---------------------------------------------------------------------------
+# analyze() — task 7.5 / R1 fix item 9 (S2 side): run currency after
+# promotion; reuse scoped by version.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_analyze_fresh_run_not_marked_current_after_promotion_midflight() -> None:
+    """The S2 race: a run starts against v1, but by the time it finishes
+    and tries to mark itself current, a newer version (v2) has already
+    been promoted (``contract.current_version_id`` now points at v2). The
+    run must still finish and persist (``status == "completed"``) but must
+    NOT flip ``is_current`` -- doing so would override v2's own current
+    analysis with stale v1 results."""
+    contract_id = uuid.uuid4()
+    v1 = uuid.uuid4()
+    v2 = uuid.uuid4()
+    contract_at_start = _contract()
+    contract_at_start.current_version_id = v1
+    contract_after_promotion = _contract()
+    contract_after_promotion.current_version_id = v2
+    risk_row = _risk_orm(contract_id)
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", _mock_resolve()),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.field_repo") as mock_fr,
+        patch(
+            "app.services.contract_analysis.service._latest_ingest_warnings",
+            AsyncMock(return_value=[]),
+        ),
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[]),
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch("app.services.contract_analysis.service.run_layer2", return_value=([], [])),
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+    ):
+        # First call (top of `analyze()`) sees v1; the second call (made by
+        # `_complete_run_respecting_promotion` right before marking
+        # current) sees the already-promoted v2 -- simulating the
+        # mid-flight promotion without needing real concurrency.
+        mock_cr.get_contract = AsyncMock(side_effect=[contract_at_start, contract_after_promotion])
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[MagicMock(level=1)])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        mock_fr.values_in_force = AsyncMock(return_value={})
+        run = _setup_run_mocks(mock_ar, contract_id)
+        run.contract_version_id = v1
+        mock_ar.bulk_create_flags = AsyncMock(return_value=[])
+        mock_ar.create_risk_score = AsyncMock(return_value=risk_row)
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=0.0,
+            max_clause_severity=None,
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        from app.services.contract_analysis import service
+
+        await service.analyze(_mock_session(), contract_id)
+
+    mock_ar.complete_run.assert_not_called()
+    assert run.status == "completed"
+    assert run.completed_at is not None
+    assert run.is_current is False
+
+
+@pytest.mark.asyncio
+async def test_analyze_fresh_run_marked_current_without_promotion_race() -> None:
+    """Normal case (no race): the contract's ``current_version_id`` is
+    unchanged between the start of `analyze()` and completion, so the
+    fresh run is marked current via ``analysis_repo.complete_run`` as
+    before."""
+    contract_id = uuid.uuid4()
+    v1 = uuid.uuid4()
+    contract = _contract()
+    contract.current_version_id = v1
+    risk_row = _risk_orm(contract_id)
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", _mock_resolve()),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.field_repo") as mock_fr,
+        patch(
+            "app.services.contract_analysis.service._latest_ingest_warnings",
+            AsyncMock(return_value=[]),
+        ),
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[]),
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch("app.services.contract_analysis.service.run_layer2", return_value=([], [])),
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[MagicMock(level=1)])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        mock_fr.values_in_force = AsyncMock(return_value={})
+        run = _setup_run_mocks(mock_ar, contract_id)
+        run.contract_version_id = v1
+        mock_ar.bulk_create_flags = AsyncMock(return_value=[])
+        mock_ar.create_risk_score = AsyncMock(return_value=risk_row)
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=0.0,
+            max_clause_severity=None,
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        from app.services.contract_analysis import service
+
+        await service.analyze(_mock_session(), contract_id)
+
+    mock_ar.complete_run.assert_awaited_once_with(ANY, run)
+
+
+@pytest.mark.asyncio
+async def test_analyze_cache_hit_scoped_to_current_version_not_reused_for_stale_version() -> None:
+    """`_find_reusable_run` must not hand back a `completed` run whose
+    `contract_version_id` doesn't match the contract's current one, even
+    when its `input_hash` matches -- that run analyzed a version the
+    contract has since moved on from (a newer version was promoted)."""
+    contract_id = uuid.uuid4()
+    v_old = uuid.uuid4()
+    v_current = uuid.uuid4()
+    contract = _contract()
+    contract.current_version_id = v_current
+    risk_row = _risk_orm(contract_id)
+
+    resolve_mock = _mock_resolve()
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", resolve_mock),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.field_repo") as mock_fr,
+        patch(
+            "app.services.contract_analysis.service._latest_ingest_warnings",
+            AsyncMock(return_value=[]),
+        ),
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[]) as mock_l1,
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch(
+            "app.services.contract_analysis.service.run_layer2", return_value=([], [])
+        ) as mock_l2,
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        clause = MagicMock()
+        clause.id = uuid.uuid4()
+        clause.text = "Fixed clause text."
+        clause.level = 1
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[clause])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        mock_fr.values_in_force = AsyncMock(return_value={})
+
+        from app.services.contract_analysis import service
+
+        # Same input_hash the fresh run below would compute, but recorded
+        # against the stale (no longer current) version.
+        stale_matching_hash = service._compute_input_hash(
+            [clause], resolve_mock.return_value, contract.paper_origin, {},
+            **_input_hash_kwargs(contract),
+        )
+        stale_run = _run(contract_id, input_hash=stale_matching_hash)
+        stale_run.status = "completed"
+        stale_run.contract_version_id = v_old
+
+        fresh_run = _run(contract_id, input_hash=stale_matching_hash)
+        fresh_run.contract_version_id = v_current
+
+        mock_ar.list_runs = AsyncMock(return_value=[stale_run])
+        mock_ar.create_run = AsyncMock(return_value=fresh_run)
+        mock_ar.complete_run = AsyncMock(side_effect=lambda _session, r: r)
+        mock_ar.fail_run = AsyncMock(side_effect=lambda _session, r: r)
+        mock_ar.bulk_create_flags = AsyncMock(return_value=[])
+        mock_ar.create_risk_score = AsyncMock(return_value=risk_row)
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=0.0,
+            max_clause_severity=None,
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        await service.analyze(_mock_session(), contract_id)
+
+    # A fresh run was created and both layers ran -- the stale run was not
+    # treated as a cache hit despite the matching input_hash.
+    mock_ar.create_run.assert_awaited_once()
+    mock_l1.assert_called_once()
+    mock_l2.assert_called_once()
+    mock_ar.complete_run.assert_awaited_once_with(ANY, fresh_run)
+
+
+@pytest.mark.asyncio
+async def test_analyze_context_change_produces_new_run() -> None:
+    """Task 8.9 / U11 acceptance test: a `contract.context` edit (now part
+    of `input_hash`) must not cache-hit back the run computed under the
+    old context, even though nothing else (version, clauses, resolved
+    rules) changed."""
+    contract_id = uuid.uuid4()
+    contract = _contract()
+    contract.context = {"deal_value_band": "small"}
+    risk_row = _risk_orm(contract_id)
+
+    resolve_mock = _mock_resolve()
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", resolve_mock),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.field_repo") as mock_fr,
+        patch(
+            "app.services.contract_analysis.service._latest_ingest_warnings",
+            AsyncMock(return_value=[]),
+        ),
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[]) as mock_l1,
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch(
+            "app.services.contract_analysis.service.run_layer2", return_value=([], [])
+        ) as mock_l2,
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        clause = MagicMock()
+        clause.id = uuid.uuid4()
+        clause.text = "Fixed clause text."
+        clause.level = 1
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[clause])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        mock_fr.values_in_force = AsyncMock(return_value={})
+
+        from app.services.contract_analysis import service
+
+        # The hash a prior run completed under the *old* context -- same
+        # version, same clauses/rules, only `contract.context` differs from
+        # what `contract` carries now.
+        old_context_kwargs = {
+            **_input_hash_kwargs(contract),
+            "contract_context": {"deal_value_band": "large"},
+        }
+        old_context_hash = service._compute_input_hash(
+            [clause], resolve_mock.return_value, contract.paper_origin, {}, **old_context_kwargs
+        )
+        prior_run = _run(contract_id, input_hash=old_context_hash)
+        prior_run.status = "completed"
+        prior_run.contract_version_id = contract.current_version_id
+
+        fresh_run = _run(contract_id)
+        fresh_run.contract_version_id = contract.current_version_id
+
+        mock_ar.list_runs = AsyncMock(return_value=[prior_run])
+        mock_ar.create_run = AsyncMock(return_value=fresh_run)
+        mock_ar.complete_run = AsyncMock(side_effect=lambda _session, r: r)
+        mock_ar.fail_run = AsyncMock(side_effect=lambda _session, r: r)
+        mock_ar.bulk_create_flags = AsyncMock(return_value=[])
+        mock_ar.create_risk_score = AsyncMock(return_value=risk_row)
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=0.0,
+            max_clause_severity=None,
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        await service.analyze(_mock_session(), contract_id)
+
+    # The context change meant the computed hash never matched the prior
+    # run's -- a fresh run was created and both layers actually ran.
+    mock_ar.create_run.assert_awaited_once()
+    mock_l1.assert_called_once()
+    mock_l2.assert_called_once()
+    mock_ar.complete_run.assert_awaited_once_with(ANY, fresh_run)
+
+
+@pytest.mark.asyncio
+async def test_analyze_approving_exception_invalidates_cache_and_marks_flag_pre_approved() -> None:
+    """Task 8.9 / U11 acceptance test: "approve, re-analyse, and the flag
+    reads pre_approved". A prior completed run's hash was computed before
+    any exception existed (`exceptions_fingerprint` empty); once an
+    exception is approved, `find_approved_exceptions` returns it, which
+    must change `input_hash` (not just the flag annotation) so the rerun
+    is never served back the pre-approval cache hit -- and the fresh run's
+    matching yellow flag comes back `pre_approved`."""
+    contract_id = uuid.uuid4()
+    contract = _contract()
+    counterparty_id = uuid.uuid4()
+    contract.counterparty_id = counterparty_id
+    risk_row = _risk_orm(contract_id, score=1.0)
+
+    position_id = uuid.uuid4()
+    rule_key = "limitation_of_liability.cap_amount"
+    resolved_rule = SimpleNamespace(
+        rule_key=rule_key,
+        source_version=1,
+        clause_type="limitation_of_liability",
+        source_playbook_id=uuid.uuid4(),
+        playbook_version_id=uuid.uuid4(),
+    )
+    resolve_mock = _mock_resolve([resolved_rule])
+
+    yellow_flag = AnalysisFlag(
+        contract_id=contract_id,
+        flag_type="deviation",
+        severity="medium",
+        source="llm",
+        clause_type="limitation_of_liability",
+        rule_key=rule_key,
+        zone="yellow",
+        position_id=position_id,
+        parameter_values={"cap_multiple_months": 12},
+        detail={},
+    )
+    stored_exception = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_key=rule_key,
+        position_id=uuid.uuid4(),
+        rung=2,
+        parameter_values={"cap_multiple_months": 12},
+        status="approved",
+        expires_at=None,
+    )
+
+    settings_stub = SimpleNamespace(exception_reuse_enabled=True)
+
+    captured_flags: list = []
+
+    async def _capture_bulk_create(_session, flags):
+        captured_flags.extend(flags)
+        return []
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", resolve_mock),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.field_repo") as mock_fr,
+        patch(
+            "app.services.contract_analysis.service._latest_ingest_warnings",
+            AsyncMock(return_value=[]),
+        ),
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[]) as mock_l1,
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch(
+            "app.services.contract_analysis.service.run_layer2",
+            return_value=([yellow_flag], []),
+        ) as mock_l2,
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+        patch(
+            "app.services.contract_analysis.service.get_settings", return_value=settings_stub
+        ),
+        patch(
+            "app.services.contract_analysis.service.find_approved_exceptions",
+            AsyncMock(return_value={rule_key: [stored_exception]}),
+        ),
+        patch(
+            "app.services.contract_analysis.service.rungs_for_position_ids",
+            AsyncMock(return_value={position_id: 2}),
+        ),
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        clause = MagicMock()
+        clause.id = uuid.uuid4()
+        clause.text = "Fixed clause text."
+        clause.level = 1
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[clause])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        mock_fr.values_in_force = AsyncMock(return_value={})
+
+        from app.services.contract_analysis import service
+
+        # The prior run's hash, computed back when no exception existed
+        # yet (empty exceptions_fingerprint) -- same everything else.
+        pre_approval_kwargs = {
+            **_input_hash_kwargs(contract),
+            "exception_reuse_enabled": True,
+            "exceptions_fingerprint": "",
+        }
+        pre_approval_hash = service._compute_input_hash(
+            [clause], resolve_mock.return_value, contract.paper_origin, {}, **pre_approval_kwargs
+        )
+        prior_run = _run(contract_id, input_hash=pre_approval_hash)
+        prior_run.status = "completed"
+        prior_run.contract_version_id = contract.current_version_id
+
+        fresh_run = _run(contract_id)
+        fresh_run.contract_version_id = contract.current_version_id
+
+        mock_ar.list_runs = AsyncMock(return_value=[prior_run])
+        mock_ar.create_run = AsyncMock(return_value=fresh_run)
+        mock_ar.complete_run = AsyncMock(side_effect=lambda _session, r: r)
+        mock_ar.fail_run = AsyncMock(side_effect=lambda _session, r: r)
+        mock_ar.bulk_create_flags = _capture_bulk_create
+        mock_ar.create_risk_score = AsyncMock(return_value=risk_row)
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=1.0,
+            max_clause_severity="medium",
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        await service.analyze(_mock_session(), contract_id)
+
+    # The newly-approved exception changed input_hash -- never cache-hit.
+    mock_ar.create_run.assert_awaited_once()
+    mock_l1.assert_called_once()
+    mock_l2.assert_called_once()
+    assert len(captured_flags) == 1
+    assert captured_flags[0].detail.get("pre_approved") is True
+    assert captured_flags[0].detail.get("exception_id") == str(stored_exception.id)
+
+
+@pytest.mark.asyncio
+async def test_analyze_cache_hits_when_exceptions_fingerprint_unchanged() -> None:
+    """Control for the test above: when the prior run's hash was computed
+    with the SAME approved exception already folded into its
+    exceptions_fingerprint (i.e. nothing about the exception state changed
+    since that run), analyze() must cache-hit as usual -- proving the miss
+    above came specifically from the exceptions_fingerprint component
+    changing, not from some other part of the hash."""
+    contract_id = uuid.uuid4()
+    contract = _contract()
+    counterparty_id = uuid.uuid4()
+    contract.counterparty_id = counterparty_id
+    stored_flag = _flag_orm(contract_id, flag_type="deviation")
+    stored_risk = _risk_orm(contract_id, score=1.0)
+
+    rule_key = "limitation_of_liability.cap_amount"
+    resolved_rule = SimpleNamespace(
+        rule_key=rule_key,
+        source_version=1,
+        clause_type="limitation_of_liability",
+        source_playbook_id=uuid.uuid4(),
+        playbook_version_id=uuid.uuid4(),
+    )
+    resolve_mock = _mock_resolve([resolved_rule])
+    stored_exception = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_key=rule_key,
+        position_id=uuid.uuid4(),
+        rung=2,
+        parameter_values={"cap_multiple_months": 12},
+        status="approved",
+        expires_at=None,
+    )
+    settings_stub = SimpleNamespace(exception_reuse_enabled=True)
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", resolve_mock),
+        patch("app.services.contract_analysis.service.run_layer1") as mock_l1,
+        patch("app.services.contract_analysis.service.run_layer2") as mock_l2,
+        patch(
+            "app.services.contract_analysis.service.get_settings", return_value=settings_stub
+        ),
+        patch(
+            "app.services.contract_analysis.service.find_approved_exceptions",
+            AsyncMock(return_value={rule_key: [stored_exception]}),
+        ),
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        clause = MagicMock()
+        clause.id = uuid.uuid4()
+        clause.text = "Fixed clause text."
+        clause.level = 1
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[clause])
+
+        from app.services.contract_analysis import service
+
+        # Same exceptions_fingerprint the service will recompute from
+        # find_approved_exceptions's (patched) return value above -- this
+        # run's hash already accounts for the approval, so it must match.
+        from app.services.contract_analysis.exceptions import (
+            exceptions_fingerprint as compute_fp,
+        )
+
+        matching_kwargs = {
+            **_input_hash_kwargs(contract),
+            "exception_reuse_enabled": True,
+            "exceptions_fingerprint": compute_fp({rule_key: [stored_exception]}),
+        }
+        matching_hash = service._compute_input_hash(
+            [clause], resolve_mock.return_value, contract.paper_origin, **matching_kwargs
+        )
+        prior_run = _run(contract_id, input_hash=matching_hash)
+        prior_run.status = "completed"
+        mock_ar.list_runs = AsyncMock(return_value=[prior_run])
+        mock_ar.complete_run = AsyncMock(side_effect=lambda _session, r: r)
+        mock_ar.get_flags_for_contract = AsyncMock(return_value=[stored_flag])
+        mock_ar.get_risk_score_for_run = AsyncMock(return_value=stored_risk)
+
+        await service.analyze(_mock_session(), contract_id)
+
+    mock_l1.assert_not_called()
+    mock_l2.assert_not_called()
+    mock_ar.create_run.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_analyze_sets_contract_status_to_analyzed() -> None:
     contract_id = uuid.uuid4()
@@ -808,6 +1425,123 @@ async def test_analyze_sets_contract_status_to_analyzed() -> None:
         await service.analyze(_mock_session(), contract_id)
 
     assert contract.status == "analyzed"
+
+
+# ---------------------------------------------------------------------------
+# Exception reuse wiring (task 8.9 / U11): analyze() looks up rungs for the
+# yellow flags' position_ids and threads them into apply_exception_reuse,
+# instead of matching on the raw position_id FK.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_analyze_wires_rung_lookup_into_exception_reuse() -> None:
+    """When exception_reuse_enabled, a yellow flag whose rung (looked up via
+    `rungs_for_position_ids`, keyed by its `position_id`) and deciding
+    parameter match an approved exception for the counterparty comes back
+    annotated `pre_approved` -- even though its `position_id` differs from
+    the exception's own (the task 8.9 fix: matching moved off that FK)."""
+    contract_id = uuid.uuid4()
+    contract = _contract()
+    counterparty_id = uuid.uuid4()
+    contract.counterparty_id = counterparty_id
+    risk_row = _risk_orm(contract_id, score=1.0)
+
+    exception_position_id = uuid.uuid4()  # the exception's own, stale position_id
+    flag_position_id = uuid.uuid4()  # this run's fresh position_id for the same rung
+    rule_key = "limitation_of_liability.cap_amount"
+    resolved_rule = SimpleNamespace(
+        rule_key=rule_key,
+        source_version=1,
+        clause_type="limitation_of_liability",
+        source_playbook_id=uuid.uuid4(),
+        playbook_version_id=uuid.uuid4(),
+    )
+    yellow_flag = AnalysisFlag(
+        contract_id=contract_id,
+        flag_type="deviation",
+        severity="medium",
+        source="llm",
+        clause_type="limitation_of_liability",
+        rule_key=rule_key,
+        zone="yellow",
+        position_id=flag_position_id,
+        parameter_values={"cap_multiple_months": 12},
+        detail={},
+    )
+    stored_exception = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_key=rule_key,
+        position_id=exception_position_id,
+        rung=2,
+        parameter_values={"cap_multiple_months": 12},
+        status="approved",
+        expires_at=None,
+    )
+
+    settings_stub = SimpleNamespace(exception_reuse_enabled=True)
+
+    captured_flags: list = []
+
+    async def _capture_bulk_create(_session, flags):
+        captured_flags.extend(flags)
+        return []
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", _mock_resolve([resolved_rule])),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[]),
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch(
+            "app.services.contract_analysis.service.run_layer2",
+            return_value=([yellow_flag], []),
+        ),
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+        patch(
+            "app.services.contract_analysis.service.get_settings",
+            return_value=settings_stub,
+        ),
+        patch(
+            "app.services.contract_analysis.service.find_approved_exceptions",
+            AsyncMock(return_value={rule_key: [stored_exception]}),
+        ),
+        patch(
+            "app.services.contract_analysis.service.rungs_for_position_ids",
+            AsyncMock(return_value={flag_position_id: 2}),
+        ) as mock_rungs,
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[MagicMock(level=1)])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        _setup_run_mocks(mock_ar, contract_id)
+        mock_ar.bulk_create_flags = _capture_bulk_create
+        mock_ar.create_risk_score = AsyncMock(return_value=risk_row)
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=1.0,
+            max_clause_severity="medium",
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        from app.services.contract_analysis import service
+
+        await service.analyze(_mock_session(), contract_id)
+
+    mock_rungs.assert_awaited_once()
+    # looked up for exactly the yellow flag's own position_id.
+    assert mock_rungs.await_args.args[1] == {flag_position_id}
+    assert len(captured_flags) == 1
+    assert captured_flags[0].detail.get("pre_approved") is True
+    assert captured_flags[0].detail.get("exception_id") == str(stored_exception.id)
 
 
 # ---------------------------------------------------------------------------
@@ -895,6 +1629,55 @@ async def test_analyze_failed_status_raises_409() -> None:
 
     assert exc_info.value.status_code == 409
     assert exc_info.value.code == "contract_not_ready"
+
+
+@pytest.mark.asyncio
+async def test_analyze_runs_layer2_via_asyncio_to_thread() -> None:
+    """Task 1.7 / X4: run_layer2 is a blocking call -- analyze() must hand
+    it to asyncio.to_thread rather than calling it directly on the loop."""
+    contract_id = uuid.uuid4()
+    contract = _contract()
+    flag_row = _flag_orm(contract_id)
+    risk_row = _risk_orm(contract_id)
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", _mock_resolve()),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[]),
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch("app.services.contract_analysis.service.run_layer2") as mock_l2,
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+        patch(
+            "app.services.contract_analysis.service.asyncio.to_thread",
+            new=AsyncMock(return_value=([], [])),
+        ) as mock_to_thread,
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[MagicMock(level=1)])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        _setup_run_mocks(mock_ar, contract_id)
+        mock_ar.bulk_create_flags = AsyncMock(return_value=[flag_row])
+        mock_ar.create_risk_score = AsyncMock(return_value=risk_row)
+
+        from app.services.contract_analysis.scoring import ContractScore
+        mock_score.return_value = ContractScore(
+            score=9.0,
+            max_clause_severity="high",
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        from app.services.contract_analysis import service
+        await service.analyze(_mock_session(), contract_id)
+
+    assert mock_to_thread.await_count == 1
+    assert mock_to_thread.await_args.args[0] is mock_l2
 
 
 @pytest.mark.asyncio
@@ -1003,13 +1786,18 @@ async def test_get_analysis_returns_empty_before_any_run() -> None:
     ):
         mock_cr.get_contract = AsyncMock(return_value=contract)
         mock_ar.get_flags_for_contract = AsyncMock(return_value=[])
-        mock_ar.get_risk_score_for_contract = AsyncMock(return_value=None)
+        # Task 8.9 / U11: no current run at all yet -> no risk-score read.
+        mock_ar.get_current_run = AsyncMock(return_value=None)
+        mock_ar.get_risk_score_for_run = AsyncMock(
+            side_effect=AssertionError("no current run -- must not fetch a risk score")
+        )
 
         from app.services.contract_analysis import service
         result = await service.get_analysis(_mock_session(), contract_id)
 
     assert result.flags == []
     assert result.risk is None
+    mock_ar.get_risk_score_for_run.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1032,6 +1820,7 @@ async def test_get_analysis_returns_stored_flags_and_risk() -> None:
     contract = _contract()
     stored_flag = _flag_orm(contract_id, flag_type="high_risk")
     stored_risk = _risk_orm(contract_id, score=9.0)
+    current_run = _run(contract_id)
 
     with (
         patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
@@ -1039,7 +1828,10 @@ async def test_get_analysis_returns_stored_flags_and_risk() -> None:
     ):
         mock_cr.get_contract = AsyncMock(return_value=contract)
         mock_ar.get_flags_for_contract = AsyncMock(return_value=[stored_flag])
-        mock_ar.get_risk_score_for_contract = AsyncMock(return_value=stored_risk)
+        # Task 8.9 / U11: the risk read is scoped to the current run, not
+        # merely the most recently created risk_score row for the contract.
+        mock_ar.get_current_run = AsyncMock(return_value=current_run)
+        mock_ar.get_risk_score_for_run = AsyncMock(return_value=stored_risk)
 
         from app.services.contract_analysis import service
         result = await service.get_analysis(_mock_session(), contract_id)
@@ -1048,6 +1840,7 @@ async def test_get_analysis_returns_stored_flags_and_risk() -> None:
     assert result.flags[0].flag_type == "high_risk"
     assert result.risk is not None
     assert result.risk.score == 9.0
+    mock_ar.get_risk_score_for_run.assert_awaited_once_with(ANY, current_run.id)
 
 
 # ---------------------------------------------------------------------------
@@ -1410,3 +2203,266 @@ async def test_analyze_skips_ingest_and_field_lookups_without_a_version_id() -> 
         await service.analyze(_mock_session(), contract_id)
 
     mock_fr.values_in_force.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Task 1.6 / U10: FlagDTO fields, provenance writes, all parameter values
+# ---------------------------------------------------------------------------
+
+
+def test_flag_dto_round_trip_new_fields() -> None:
+    """The six new optional fields round-trip from an ORM-shaped object
+    through ``FlagDTO.model_validate`` (``from_attributes=True``)."""
+    contract_id = uuid.uuid4()
+    clause_key = uuid.uuid4()
+    analysis_run_id = uuid.uuid4()
+    playbook_version_id = uuid.uuid4()
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        contract_id=contract_id,
+        clause_id=None,
+        flag_type="missing",
+        severity="high",
+        source="deterministic",
+        char_start=None,
+        char_end=None,
+        detail={},
+        matched_rule_id=None,
+        created_at=datetime.now(UTC),
+        rule_key="some.rule",
+        zone="red",
+        position_id=None,
+        red_line_id=None,
+        parameter_values=None,
+        non_negotiable=True,
+        needs_review=True,
+        needs_judgment=True,
+        clause_key=clause_key,
+        clause_type="indemnification",
+        analysis_run_id=analysis_run_id,
+        playbook_version_id=playbook_version_id,
+    )
+
+    dto = FlagDTO.model_validate(row)
+
+    assert dto.needs_review is True
+    assert dto.needs_judgment is True
+    assert dto.clause_key == clause_key
+    assert dto.clause_type == "indemnification"
+    assert dto.analysis_run_id == analysis_run_id
+    assert dto.playbook_version_id == playbook_version_id
+
+
+def test_flag_dto_new_fields_default_when_absent() -> None:
+    """A caller constructing a ``FlagDTO`` from an object that predates
+    these columns (e.g. an older test double) still works, with the new
+    fields defaulting to None/False -- same convention as ``non_negotiable``
+    above it."""
+    row = _flag_orm(uuid.uuid4())  # no non_negotiable/needs_review/etc. attrs
+    dto = FlagDTO.model_validate(row)
+
+    assert dto.needs_review is False
+    assert dto.needs_judgment is False
+    assert dto.clause_key is None
+    assert dto.clause_type is None
+    assert dto.analysis_run_id is None
+    assert dto.playbook_version_id is None
+
+
+@pytest.mark.asyncio
+async def test_analyze_writes_playbook_version_id_and_review_run_id() -> None:
+    """``flag.playbook_version_id`` is looked up from the matched rule
+    (keyed by ``rule_key``), and ``flag.review_run_id`` is written from the
+    new optional ``analyze()`` parameter -- neither was ever written
+    before this task."""
+    contract_id = uuid.uuid4()
+    contract = _contract()
+    review_run_id = uuid.uuid4()
+    playbook_version_id = uuid.uuid4()
+
+    layer1_flag = _analysis_flag(contract_id, clause_type="termination")
+    layer1_flag.rule_key = "termination.notice_period"
+
+    resolved_rule = MagicMock()
+    resolved_rule.rule_key = "termination.notice_period"
+    resolved_rule.clause_type = "termination"
+    resolved_rule.playbook_version_id = playbook_version_id
+    resolved_rule.source_version = "1.0"
+    resolved_rule.source_playbook_id = uuid.uuid4()
+
+    captured_flags: list = []
+
+    async def _capture_bulk_create(_session, flags):
+        captured_flags.extend(flags)
+        return []
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch(
+            "app.services.contract_analysis.service.resolve",
+            _mock_resolve(rules=[resolved_rule]),
+        ),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[layer1_flag]),
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch("app.services.contract_analysis.service.run_layer2", return_value=([], [])),
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[MagicMock(level=1)])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        _setup_run_mocks(mock_ar, contract_id)
+        mock_ar.bulk_create_flags = _capture_bulk_create
+        mock_ar.create_risk_score = AsyncMock(return_value=_risk_orm(contract_id))
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=9.0,
+            max_clause_severity="high",
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        from app.services.contract_analysis import service
+
+        await service.analyze(_mock_session(), contract_id, review_run_id=review_run_id)
+
+    assert len(captured_flags) == 1
+    assert captured_flags[0].playbook_version_id == playbook_version_id
+    assert captured_flags[0].review_run_id == review_run_id
+
+
+@pytest.mark.asyncio
+async def test_analyze_defaults_review_run_id_to_none() -> None:
+    """Existing callers that don't pass ``review_run_id`` keep getting
+    ``flag.review_run_id is None`` -- unchanged behaviour."""
+    contract_id = uuid.uuid4()
+    contract = _contract()
+    layer1_flag = _analysis_flag(contract_id, clause_type="termination")
+
+    captured_flags: list = []
+
+    async def _capture_bulk_create(_session, flags):
+        captured_flags.extend(flags)
+        return []
+
+    with (
+        patch("app.services.contract_analysis.service.contract_repo") as mock_cr,
+        patch("app.services.contract_analysis.service.clause_repo") as mock_cl,
+        patch("app.services.contract_analysis.service.analysis_repo") as mock_ar,
+        patch("app.services.contract_analysis.service.resolve", _mock_resolve()),
+        patch("app.services.contract_analysis.service.playbook_repo") as mock_pb,
+        patch("app.services.contract_analysis.service.taxonomy_repo") as mock_tf,
+        patch("app.services.contract_analysis.service.run_layer1", return_value=[layer1_flag]),
+        patch("app.services.contract_analysis.service.match_clauses_to_rules", return_value=[]),
+        patch("app.services.contract_analysis.service.run_layer2", return_value=([], [])),
+        patch("app.services.contract_analysis.service.score_flags") as mock_score,
+    ):
+        mock_cr.get_contract = AsyncMock(return_value=contract)
+        mock_cl.get_clauses_for_contract = AsyncMock(return_value=[MagicMock(level=1)])
+        mock_pb.list_red_lines_for_playbook = AsyncMock(return_value=[])
+        mock_pb.list_global_red_lines = AsyncMock(return_value=[])
+        mock_tf.list_clause_families = AsyncMock(return_value=[])
+        _setup_run_mocks(mock_ar, contract_id)
+        mock_ar.bulk_create_flags = _capture_bulk_create
+        mock_ar.create_risk_score = AsyncMock(return_value=_risk_orm(contract_id))
+
+        from app.services.contract_analysis.scoring import ContractScore
+
+        mock_score.return_value = ContractScore(
+            score=9.0,
+            max_clause_severity="high",
+            weights_version=WEIGHTS_VERSION,
+            contract_id=contract_id,
+        )
+
+        from app.services.contract_analysis import service
+
+        await service.analyze(_mock_session(), contract_id)
+
+    assert len(captured_flags) == 1
+    assert captured_flags[0].review_run_id is None
+    assert captured_flags[0].playbook_version_id is None
+
+
+def test_evaluate_finding_keeps_all_extracted_parameter_values() -> None:
+    """``evaluate_finding``'s result keeps every extracted parameter value
+    in ``all_parameter_values``, not just the one (``parameter_key``/
+    ``parameter_value``) that decided the zone (task 1.6 / U10) -- the
+    deciding pair's own meaning is unchanged."""
+    breaching_param = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_id=uuid.uuid4(),
+        key="cap_multiple_months",
+        label="cap multiple months",
+        value_type="number",
+        unit=None,
+        direction="lower_is_better",
+        preferred_value=12,
+        green_limit=12,
+        yellow_limit=24,
+        allowed_values=None,
+        extraction_hint=None,
+        context_overrides=None,
+    )
+    compliant_param = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_id=uuid.uuid4(),
+        key="notice_days",
+        label="notice days",
+        value_type="number",
+        unit=None,
+        direction="lower_is_better",
+        preferred_value=30,
+        green_limit=30,
+        yellow_limit=60,
+        allowed_values=None,
+        extraction_hint=None,
+        context_overrides=None,
+    )
+    rule = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_key="limitation_of_liability.cap_amount",
+        parameters=[breaching_param, compliant_param],
+        default_zone="red",
+        non_negotiable=False,
+        needs_human_judgment=False,
+        judgment_note=None,
+    )
+    extracted = ExtractedClause(
+        matched_red_lines=[],
+        parameter_values={"cap_multiple_months": 18, "notice_days": 15},
+        matched_position=None,
+    )
+
+    result = evaluate_finding(rule, extracted, {})
+
+    assert result.zone == "yellow"
+    assert result.parameter_key == "cap_multiple_months"
+    assert result.parameter_value == 18
+    assert result.all_parameter_values == {"cap_multiple_months": 18, "notice_days": 15}
+
+
+def test_evaluate_finding_all_parameter_values_none_when_nothing_extracted() -> None:
+    """No parameters extracted -> ``all_parameter_values`` stays ``None``,
+    not an empty dict, mirroring ``parameter_values`` being empty on the
+    extracted clause."""
+    rule = SimpleNamespace(
+        id=uuid.uuid4(),
+        rule_key="some.rule",
+        parameters=[],
+        default_zone="red",
+        non_negotiable=False,
+        needs_human_judgment=False,
+        judgment_note=None,
+    )
+
+    result = evaluate_finding(rule, ExtractedClause(), {})
+
+    assert result.all_parameter_values is None

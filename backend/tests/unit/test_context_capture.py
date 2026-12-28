@@ -180,6 +180,89 @@ async def test_deal_value_band_malformed_dimension_falls_back_to_defaults() -> N
     assert await cc.derive_deal_value_band(session, 50_000) == "standard"
 
 
+# ── derive_deal_value_band_from_total_value_amount ──────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_derive_band_from_total_value_amount() -> None:
+    session = _session_returning(_scalar_one_result(None))
+    assert await cc.derive_deal_value_band_from_total_value_amount(session, {}, 250_000) == "mid"
+
+
+@pytest.mark.asyncio
+async def test_derive_band_from_total_value_amount_user_band_wins() -> None:
+    # A user-typed deal_value_band must never be overridden.
+    session = AsyncMock()
+    context = {"deal_value_band": "strategic"}
+    assert await cc.derive_deal_value_band_from_total_value_amount(session, context, 1_000) is None
+    session.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_derive_band_from_total_value_amount_user_deal_value_wins() -> None:
+    # A user-typed raw deal_value also takes priority over the extracted
+    # total_value_amount — it has its own derivation path (ingest.py).
+    session = AsyncMock()
+    context = {"deal_value": 2_000_000}
+    assert await cc.derive_deal_value_band_from_total_value_amount(session, context, 1_000) is None
+    session.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_derive_band_from_total_value_amount_missing_amount_leaves_absent() -> None:
+    session = AsyncMock()
+    assert await cc.derive_deal_value_band_from_total_value_amount(session, {}, None) is None
+    session.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_derive_band_from_total_value_amount_non_positive_ignored() -> None:
+    session = AsyncMock()
+    assert await cc.derive_deal_value_band_from_total_value_amount(session, {}, 0) is None
+    assert await cc.derive_deal_value_band_from_total_value_amount(session, {}, -5) is None
+    session.execute.assert_not_called()
+
+
+# ── derive_data_sensitivity ──────────────────────────────────────────────────
+
+
+def test_derive_data_sensitivity_hipaa_maps_to_phi() -> None:
+    assert cc.derive_data_sensitivity({}, ["hipaa"]) == "phi"
+
+
+def test_derive_data_sensitivity_gdpr_maps_to_personal_data() -> None:
+    assert cc.derive_data_sensitivity({}, ["gdpr"]) == "personal_data"
+
+
+def test_derive_data_sensitivity_both_regimes_phi_wins() -> None:
+    assert cc.derive_data_sensitivity({}, ["hipaa", "gdpr"]) == "phi"
+
+
+def test_derive_data_sensitivity_no_regimes_leaves_absent() -> None:
+    assert cc.derive_data_sensitivity({}, []) is None
+    assert cc.derive_data_sensitivity({}, None) is None
+
+
+def test_derive_data_sensitivity_user_value_wins() -> None:
+    context = {"data_sensitivity": "special_category"}
+    assert cc.derive_data_sensitivity(context, ["hipaa"]) is None
+
+
+def test_derive_data_sensitivity_never_sets_special_category() -> None:
+    # special_category requires its own evidence; gdpr alone must not
+    # escalate to it.
+    assert cc.derive_data_sensitivity({}, ["gdpr"]) != "special_category"
+
+
+# ── counterparty_tier is never touched ───────────────────────────────────
+
+
+def test_counterparty_tier_has_no_derivation_function() -> None:
+    # Owner decision (task 7.11 / N9) — this module must not invent a
+    # source for counterparty_tier.
+    assert not hasattr(cc, "derive_counterparty_tier")
+
+
 # ── validate_contract_type ───────────────────────────────────────────────────
 
 

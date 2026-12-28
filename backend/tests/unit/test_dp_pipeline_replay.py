@@ -32,7 +32,6 @@ import pytest
 from app.services.document_processing.clause_typing import FamilyIndex
 from app.services.document_processing.fields import REGISTRY
 from app.services.document_processing.pipeline import NoTextError, build_result
-from app.services.document_processing.invariants import InvariantError
 from tests.ingest_fixtures import load_case
 
 _BACKEND = Path(__file__).resolve().parents[2]
@@ -40,7 +39,7 @@ _BACKEND = Path(__file__).resolve().parents[2]
 CONTRACT_CASES = ["msa_styled_docx", "msa_runin_docx", "msa_runin_pdf", "msa_scanned_pdf"]
 
 AGREEMENT_TYPE_KEYS = ["nda", "saas_msa", "dpa", "vendor_msa"]
-OWN_ORG_NAMES = ["Halcyon Care"]
+OWN_ORG_NAMES = ["Halcyon Systems"]
 
 # answers.json uses the pre-rename Extract field name for this one.
 _ANSWER_ALIASES = {"total_value_amount": "total_contract_value"}
@@ -299,3 +298,34 @@ def test_build_result_does_not_raise_invariant_error(built_cases: dict[str, dict
     # assert explicitly for clarity and to document the "Done when" item.
     for case_name, data in built_cases.items():
         assert data["result"] is not None, case_name
+
+
+# ---------------------------------------------------------------------------
+# Own-org / counterparty role assignment (task 1.3, R4 fix items 2/6).
+#
+# OWN_ORG_NAMES = ["Halcyon Systems"] now matches the fixtures' real own
+# party, "Halcyon Systems, Inc." (word-bounded: "halcyon systems" is a
+# prefix of "halcyon systems inc" up to a word boundary). Previously this
+# constant was "Halcyon Care", which never matched, so every case silently
+# fell through to all-"other" roles and an `own_org_not_found` warning.
+# ---------------------------------------------------------------------------
+
+
+def test_replay_cases_assign_own_and_counterparty_roles(built_cases: dict[str, dict]) -> None:
+    for case_name, data in built_cases.items():
+        result = data["result"]
+        roles = {p.role for p in result.parties}
+        assert "own" in roles, f"{case_name}: no party assigned role 'own'"
+        assert "counterparty" in roles, f"{case_name}: no party assigned role 'counterparty'"
+
+        own_parties = [p for p in result.parties if p.role == "own"]
+        assert any(p.name.startswith("Halcyon Systems") for p in own_parties), (
+            f"{case_name}: own party should be Halcyon Systems, Inc., got {own_parties}"
+        )
+
+        counterparty = next((p for p in result.parties if p.role == "counterparty"), None)
+        assert counterparty is not None, f"{case_name}: counterparty must not be null"
+
+        assert "own_org_not_found" not in result.warnings, (
+            f"{case_name}: unexpected own_org_not_found warning: {result.warnings}"
+        )

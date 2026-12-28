@@ -8,7 +8,12 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+from rapidfuzz import fuzz
+
 from app.services.document_processing.types import PartyDraft, SignatoryDraft
+
+# Below this, a near-miss is noise, not worth reporting.
+_FUZZY_CANDIDATE_THRESHOLD = 95
 
 # Corporate suffixes that must be preserved after punctuation stripping.
 _CORPORATE_SUFFIXES = frozenset(
@@ -87,10 +92,22 @@ def assign_roles(
     1. If *own_org_names* is **empty** → warning ``own_org_not_configured``;
        all parties stay ``other``; no roles are assigned.
     2. For each party: if ``normalize_party_name(party.name)`` equals or
-       **starts with** ``normalize_party_name(n)`` for any *n* in
-       *own_org_names* → role ``own``.
+       **starts with** ``normalize_party_name(n)`` followed by a word
+       boundary (a space) for any *n* in *own_org_names* (legal names and
+       aliases alike — the caller flattens both into this one list), where
+       everything after that boundary is itself made up only of corporate
+       suffix words (inc, llc, ltd, corp, …) → role ``own``. This is
+       word-bounded *and* suffix-limited on purpose: "Halcyon" must match
+       "Halcyon" and "Halcyon Systems, Inc." (the extra word is just a
+       suffix), but never "Halcyon Capital LLC" — a different entity that
+       merely shares a first word, where "Capital" is not a suffix.
     3. If *own_org_names* is non-empty but nothing matched → warning
-       ``own_org_not_found``; no counterparty is assigned; all stay ``other``.
+       ``own_org_not_found``; no counterparty is assigned; all stay
+       ``other``. No silent assignment: a party whose name is merely
+       *close* to an own-org name (rapidfuzz ``token_sort_ratio`` ≥ 95) is
+       only ever reported as a candidate, in an
+       ``own_org_fuzzy_candidate:<party name>~<own name>:<score>`` warning,
+       never assigned automatically.
     4. The first remaining (non-``own``) party → role ``counterparty``.
     5. The rest → role ``other``.
     6. If only own-org parties are present → warning ``no_counterparty``.
@@ -105,12 +122,26 @@ def assign_roles(
     # Pre-compute normalised own-org names.
     normalised_own = [normalize_party_name(n) for n in own_org_names]
 
+    def _matches_own(norm: str, own: str) -> bool:
+        if norm == own:
+            return True
+        prefix = own + " "
+        if not norm.startswith(prefix):
+            return False
+        # A plain word-boundary startswith (no suffix check) would still
+        # wrongly match "halcyon capital llc" against own-name "halcyon" —
+        # there IS a space after "halcyon" in both. So the remainder past
+        # the boundary must consist only of corporate-suffix words; any
+        # other trailing word means a different entity that merely shares
+        # a first word.
+        remainder_tokens = norm[len(prefix) :].split()
+        return bool(remainder_tokens) and all(
+            token in _CORPORATE_SUFFIXES for token in remainder_tokens
+        )
+
     def _is_own(party: PartyDraft) -> bool:
         norm = normalize_party_name(party.name)
-        return any(
-            norm == own or norm.startswith(own)
-            for own in normalised_own
-        )
+        return any(_matches_own(norm, own) for own in normalised_own)
 
     # First pass: mark own-org parties.
     tagged: list[PartyDraft] = []
@@ -124,6 +155,14 @@ def assign_roles(
 
     if not found_own:
         warnings.append("own_org_not_found")
+        # Report (never assign) a close-but-not-matching candidate, so a
+        # human can confirm it explicitly (D7) instead of us guessing.
+        for p in parties:
+            norm = normalize_party_name(p.name)
+            for own in normalised_own:
+                score = fuzz.token_sort_ratio(norm, own)
+                if score >= _FUZZY_CANDIDATE_THRESHOLD:
+                    warnings.append(f"own_org_fuzzy_candidate:{p.name}~{own}:{score:.0f}")
         # Leave all as "other" — no counterparty.
         return tagged, warnings
 

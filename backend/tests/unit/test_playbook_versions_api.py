@@ -153,6 +153,7 @@ def _make_position(
     p.conditions = None
     p.give_get = None
     p.internal_note = None
+    p.parameter_values = None
     p.created_at = _NOW
     p.updated_at = _NOW
     return p
@@ -454,6 +455,93 @@ def test_publish_succeeds_with_skip_test_run() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Task 1.7 / X4: run_rule_tests call sites wrapped in asyncio.to_thread
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_run_tests_for_version_uses_asyncio_to_thread() -> None:
+    from app.services.playbook import versions as svc
+
+    version_id = uuid.uuid4()
+    version = _make_version(version_id=version_id)
+    rule = _compliant_rule(playbook_version_id=version_id)
+
+    with (
+        patch(
+            "app.services.playbook.versions.playbook_repo.get_version",
+            new=AsyncMock(return_value=version),
+        ),
+        patch(
+            "app.services.playbook.versions.playbook_repo.get_rules_with_children",
+            new=AsyncMock(return_value=[rule]),
+        ),
+        patch.object(svc.test_runner, "run_rule_tests") as mock_run_tests,
+        patch.object(
+            svc.asyncio, "to_thread", new=AsyncMock(return_value="summary")
+        ) as mock_to_thread,
+    ):
+        result = await svc.run_tests_for_version(mock_session, version_id)
+
+    assert result == "summary"
+    assert mock_to_thread.await_count == 1
+    assert mock_to_thread.await_args.args[0] is mock_run_tests
+
+
+@pytest.mark.asyncio
+async def test_publish_draft_uses_asyncio_to_thread_for_test_run() -> None:
+    from app.services.playbook import versions as svc
+    from app.services.playbook.testing import TestRunSummary
+
+    version_id = uuid.uuid4()
+    draft = _make_version(version_id=version_id, status="draft")
+    compliant = _compliant_rule(playbook_version_id=version_id)
+    published = _make_version(version_id=version_id, status="published")
+
+    passing_summary = TestRunSummary(
+        total_cases=0,
+        run_cases=0,
+        skipped_cases=0,
+        passed_cases=0,
+        failed_cases=0,
+        pass_rate=1.0,
+        by_playbook={},
+        by_rule={},
+        by_expected_outcome={},
+        by_trap={},
+        failures=[],
+        model_calls_required=0,
+        model_calls_made=0,
+    )
+
+    with (
+        patch(
+            "app.services.playbook.versions.playbook_repo.get_version",
+            new=AsyncMock(return_value=draft),
+        ),
+        patch(
+            "app.services.playbook.versions.playbook_repo.get_rules_with_children",
+            new=AsyncMock(return_value=[compliant]),
+        ),
+        patch(
+            "app.services.playbook.versions.playbook_repo.publish_version",
+            new=AsyncMock(return_value=published),
+        ),
+        patch.object(
+            svc.test_runner, "run_rule_tests", return_value=passing_summary
+        ) as mock_run_tests,
+        patch.object(
+            svc.asyncio, "to_thread", new=AsyncMock(return_value=passing_summary)
+        ) as mock_to_thread,
+    ):
+        result = await svc.publish_draft(mock_session, version_id, "Q1 refresh", "gc")
+
+    assert result.status == "published"
+    assert mock_to_thread.await_count == 1
+    assert mock_to_thread.await_args.args[0] is mock_run_tests
+
+
+# ---------------------------------------------------------------------------
 # Diff
 # ---------------------------------------------------------------------------
 
@@ -673,7 +761,10 @@ def test_create_position_on_published_version_409() -> None:
 
 def test_create_position_on_draft_logs_change() -> None:
     version_id = uuid.uuid4()
-    rule = _make_rule(playbook_version_id=version_id)
+    # negotiable=True: a 'fallback' position on a non-negotiable rule is
+    # rejected by task 8.6's write-time check, and that is not what this
+    # test is checking (it only checks the change log entry gets written).
+    rule = _make_rule(playbook_version_id=version_id, negotiable=True)
     draft_version = _make_version(version_id=version_id, status="draft")
     new_position = _make_position(rule_id=rule.id)
 
@@ -699,6 +790,7 @@ def test_create_position_on_draft_logs_change() -> None:
                 "label": "Fallback 1",
                 "language": "Liability capped at 18 months of fees.",
                 "zone": "yellow",
+                "approver_role_id": str(uuid.uuid4()),
             },
         )
     assert response.status_code == 201
@@ -707,6 +799,147 @@ def test_create_position_on_draft_logs_change() -> None:
     assert kwargs["playbook_version_id"] == version_id
     assert kwargs["change_type"] == "position_created"
     assert kwargs["rule_key"] == rule.rule_key
+
+
+# ---------------------------------------------------------------------------
+# Write-time checks (task 8.6; plan U7): a 'yellow' position needs an
+# approver, and a non-negotiable rule may not carry 'fallback' positions.
+# ---------------------------------------------------------------------------
+
+
+def test_create_position_yellow_without_approver_rejected() -> None:
+    version_id = uuid.uuid4()
+    rule = _make_rule(playbook_version_id=version_id, negotiable=True)
+    draft_version = _make_version(version_id=version_id, status="draft")
+
+    with (
+        patch("app.db.repositories.playbook_repo.get_rule", new=AsyncMock(return_value=rule)),
+        patch(
+            "app.db.repositories.playbook_repo.get_version",
+            new=AsyncMock(return_value=draft_version),
+        ),
+        patch(
+            "app.db.repositories.playbook_repo.create_rule_position", new=AsyncMock()
+        ) as create_mock,
+    ):
+        response = client.post(
+            f"/api/playbooks/rules/{rule.id}/positions",
+            json={
+                "kind": "acceptable_variant",
+                "label": "Variant",
+                "language": "...",
+                "zone": "yellow",
+            },
+        )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "yellow_position_needs_approver"
+    create_mock.assert_not_awaited()
+
+
+def test_create_position_fallback_on_non_negotiable_rule_rejected() -> None:
+    version_id = uuid.uuid4()
+    rule = _make_rule(playbook_version_id=version_id, negotiable=False)
+    draft_version = _make_version(version_id=version_id, status="draft")
+
+    with (
+        patch("app.db.repositories.playbook_repo.get_rule", new=AsyncMock(return_value=rule)),
+        patch(
+            "app.db.repositories.playbook_repo.get_version",
+            new=AsyncMock(return_value=draft_version),
+        ),
+        patch(
+            "app.db.repositories.playbook_repo.create_rule_position", new=AsyncMock()
+        ) as create_mock,
+    ):
+        response = client.post(
+            f"/api/playbooks/rules/{rule.id}/positions",
+            json={
+                "kind": "fallback",
+                "rung": 1,
+                "label": "Fallback 1",
+                "language": "...",
+                "zone": "green",
+            },
+        )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "non_negotiable_rule_has_fallback"
+    create_mock.assert_not_awaited()
+
+
+def test_update_position_to_yellow_without_approver_rejected() -> None:
+    """Patching an existing green position's zone to yellow, with no
+    approver on either the existing row or the patch, is rejected the same
+    as a create would be."""
+    version_id = uuid.uuid4()
+    rule = _make_rule(playbook_version_id=version_id, negotiable=True)
+    draft_version = _make_version(version_id=version_id, status="draft")
+    position = _make_position(rule_id=rule.id)
+    position.kind = "acceptable_variant"
+    position.zone = "green"
+    position.approver_role_id = None
+
+    with (
+        patch(
+            "app.db.repositories.playbook_repo.get_rule_position",
+            new=AsyncMock(return_value=position),
+        ),
+        patch("app.db.repositories.playbook_repo.get_rule", new=AsyncMock(return_value=rule)),
+        patch(
+            "app.db.repositories.playbook_repo.get_version",
+            new=AsyncMock(return_value=draft_version),
+        ),
+        patch(
+            "app.db.repositories.playbook_repo.update_rule_position", new=AsyncMock()
+        ) as update_mock,
+    ):
+        response = client.patch(
+            f"/api/playbooks/positions/{position.id}", json={"zone": "yellow"}
+        )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "yellow_position_needs_approver"
+    update_mock.assert_not_awaited()
+
+
+def test_update_position_existing_yellow_approver_not_resent_is_fine() -> None:
+    """PATCHing an unrelated field on a position that is already 'yellow'
+    with an existing approver must not re-demand the approver in the same
+    request body (the check falls back to the row's current value)."""
+    version_id = uuid.uuid4()
+    rule = _make_rule(playbook_version_id=version_id, negotiable=True)
+    draft_version = _make_version(version_id=version_id, status="draft")
+    position = _make_position(rule_id=rule.id)
+    position.kind = "acceptable_variant"
+    position.zone = "yellow"
+    position.approver_role_id = uuid.uuid4()
+    updated = _make_position(rule_id=rule.id)
+    updated.id = position.id
+    updated.kind = "acceptable_variant"
+    updated.zone = "yellow"
+    updated.approver_role_id = position.approver_role_id
+    updated.label = "Renamed"
+
+    with (
+        patch(
+            "app.db.repositories.playbook_repo.get_rule_position",
+            new=AsyncMock(return_value=position),
+        ),
+        patch("app.db.repositories.playbook_repo.get_rule", new=AsyncMock(return_value=rule)),
+        patch(
+            "app.db.repositories.playbook_repo.get_version",
+            new=AsyncMock(return_value=draft_version),
+        ),
+        patch(
+            "app.db.repositories.playbook_repo.update_rule_position",
+            new=AsyncMock(return_value=updated),
+        ),
+        patch(
+            "app.db.repositories.playbook_repo.create_change_log_entry", new=AsyncMock()
+        ),
+    ):
+        response = client.patch(
+            f"/api/playbooks/positions/{position.id}", json={"label": "Renamed"}
+        )
+    assert response.status_code == 200
 
 
 def test_delete_position_on_draft_logs_change() -> None:

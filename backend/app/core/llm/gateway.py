@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
 
@@ -49,9 +50,43 @@ _DEFAULT_POLL_DEADLINE_SECONDS = 1800.0
 # ---------------------------------------------------------------------------
 
 
+# Task 3.10 / P2-E: a fresh anthropic.Anthropic() was built on every call,
+# including every one of a redline batch's now-concurrent LLM calls
+# (app/services/redline/generate.py's phase 2, up to 3 at once). Cached by
+# API key — plausible only if a request ever carries a different key than
+# settings', which nothing today does, but keying by it instead of a single
+# slot costs nothing and avoids a wrong-key client ever being reused across
+# a key rotation. A lock with a double-checked read guards the first burst
+# of concurrent callers (phase 2's up-to-3-at-once) from each building and
+# caching their own client before any of them sees the others' write.
+_client_cache: dict[str, anthropic.Anthropic] = {}
+_client_cache_lock = threading.Lock()
+
+
 def _build_client() -> anthropic.Anthropic:
     settings = get_settings()
-    return anthropic.Anthropic(api_key=settings.anthropic_api_key)
+    api_key = settings.anthropic_api_key
+    client = _client_cache.get(api_key)
+    if client is not None:
+        return client
+    with _client_cache_lock:
+        client = _client_cache.get(api_key)
+        if client is None:
+            client = anthropic.Anthropic(api_key=api_key)
+            _client_cache[api_key] = client
+    return client
+
+
+def reset_client_cache() -> None:
+    """Test-only hook: clear every cached client.
+
+    Without this, a test that patches ``get_settings`` to return a fake API
+    key, then expects ``_build_client`` to construct a real
+    ``anthropic.Anthropic``, would instead get back whatever a previous
+    test already cached for that same key.
+    """
+    with _client_cache_lock:
+        _client_cache.clear()
 
 
 def _split_messages(
@@ -164,12 +199,23 @@ def call_structured[T](
 
     response = client.beta.messages.parse(**kwargs)
 
+    # Task 3.12 / P2-F: cache_creation_input_tokens/cache_read_input_tokens
+    # are only present on usage objects from an API version/account that
+    # actually returns them (and absent entirely from older mocks/fakes in
+    # tests) -- getattr(..., 0) so logging never raises on a usage object
+    # that doesn't carry them, and a cache miss (no prior cached prefix)
+    # logs as 0, not a missing field.
+    cache_creation_tokens = getattr(response.usage, "cache_creation_input_tokens", 0)
+    cache_read_tokens = getattr(response.usage, "cache_read_input_tokens", 0)
     logger.debug(
-        "LLM usage task=%s model=%s input_tokens=%d output_tokens=%d",
+        "LLM usage task=%s model=%s input_tokens=%d output_tokens=%d "
+        "cache_creation_input_tokens=%d cache_read_input_tokens=%d",
         task,
         model,
         response.usage.input_tokens,
         response.usage.output_tokens,
+        cache_creation_tokens,
+        cache_read_tokens,
     )
 
     if response.stop_reason == "refusal" or response.parsed_output is None:
@@ -239,12 +285,17 @@ def call_text(
 
     response = client.beta.messages.parse(**kwargs)
 
+    cache_creation_tokens = getattr(response.usage, "cache_creation_input_tokens", 0)
+    cache_read_tokens = getattr(response.usage, "cache_read_input_tokens", 0)
     logger.debug(
-        "LLM usage task=%s model=%s input_tokens=%d output_tokens=%d",
+        "LLM usage task=%s model=%s input_tokens=%d output_tokens=%d "
+        "cache_creation_input_tokens=%d cache_read_input_tokens=%d",
         task,
         model,
         response.usage.input_tokens,
         response.usage.output_tokens,
+        cache_creation_tokens,
+        cache_read_tokens,
     )
 
     for block in response.content:

@@ -943,6 +943,7 @@ rules:
           with that effort at the Disclosing Party's expense, and discloses
           only the portion of the Confidential Information that it is
           legally required to disclose.
+        parameter_values: {compelled_disclosure_notice_days: 5}
       - kind: fallback
         rung: 1
         label: Prior notice and minimum disclosure, no cooperation duty
@@ -1591,6 +1592,7 @@ rules:
           below. Information disclosed during the Term remains Confidential
           Information for the survival period stated in this Agreement
           regardless of when the Term ends.
+        parameter_values: {term_years: 2}
       - kind: fallback
         rung: 1
         label: Three-year term
@@ -1604,6 +1606,7 @@ rules:
         language: >
           This Agreement shall remain in effect for three (3) years from the
           Effective Date, unless earlier terminated as provided below.
+        parameter_values: {term_years: 3}
       - kind: fallback
         rung: 2
         label: Open-ended term, terminable on notice
@@ -2452,6 +2455,7 @@ rules:
           not apply to general solicitations of employment not specifically
           targeted at such employees, or to any employee who responds to
           such a general solicitation on their own initiative.
+        parameter_values: {non_solicit_months: 12}
       - kind: fallback
         rung: 1
         label: Eighteen-month, contact-based mutual non-solicit
@@ -2469,6 +2473,7 @@ rules:
           other party with whom it had contact in connection with the
           Purpose, excluding general solicitations not targeted at such
           employees.
+        parameter_values: {non_solicit_months: 18}
       - kind: fallback
         rung: 2
         label: Twenty-four-month restriction extending to contractors
@@ -2487,6 +2492,7 @@ rules:
           individual contractor of the other party with whom it had contact
           in connection with the Purpose, excluding general solicitations
           not targeted at such individuals.
+        parameter_values: {non_solicit_months: 24}
       - kind: acceptable_variant
         label: Twelve-month non-solicit, counterparty phrasing
         zone: green

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.routes.drafting import _get_session
@@ -20,9 +21,16 @@ async def _mock_get_session():
     yield mock_session
 
 
-app.dependency_overrides[_get_session] = _mock_get_session
-
 client = TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture(autouse=True)
+def _override_get_session():
+    app.dependency_overrides[_get_session] = _mock_get_session
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(_get_session, None)
 
 
 # ── POST /api/drafting/clause ─────────────────────────────────────────────────

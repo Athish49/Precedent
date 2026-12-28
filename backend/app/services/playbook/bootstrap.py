@@ -36,6 +36,7 @@ again to seed it.
 
 from __future__ import annotations
 
+import asyncio
 import random
 import uuid
 from pathlib import Path
@@ -320,8 +321,11 @@ async def run_bootstrap(
     if not items:
         return 0
 
-    # Batch call — synchronous gateway (consistent with rest of codebase).
-    results: dict[str, PlaybookBootstrapOut] = gateway.call_batch(
+    # Batch call — synchronous gateway (consistent with rest of codebase),
+    # wrapped in asyncio.to_thread (task 1.7 / X4) so run_bootstrap's event
+    # loop isn't blocked for the call_batch poll's duration.
+    results: dict[str, PlaybookBootstrapOut] = await asyncio.to_thread(
+        gateway.call_batch,
         task="playbook.bootstrap",
         items=items,
         response_model=_BootstrapIssueOut,

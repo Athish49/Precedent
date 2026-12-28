@@ -52,6 +52,7 @@ rules:
           Halcyon shall pay each correct and undisputed invoice within sixty
           (60) days after the date of that invoice. Fees are not due or
           payable before the date on which the invoice is issued.
+        parameter_values: {payment_term_days: 60}
       - kind: fallback
         rung: 1
         label: Net 45
@@ -60,6 +61,7 @@ rules:
         language: >
           Halcyon shall pay each correct and undisputed invoice within
           forty-five (45) days after the date of that invoice.
+        parameter_values: {payment_term_days: 45}
       - kind: fallback
         rung: 2
         label: Net 30
@@ -70,6 +72,7 @@ rules:
         language: >
           Halcyon shall pay each correct and undisputed invoice within thirty
           (30) days after the date of that invoice.
+        parameter_values: {payment_term_days: 30}
       - kind: acceptable_variant
         label: Receipt-based sixty-day term
         zone: green
@@ -78,6 +81,7 @@ rules:
           Payment of each correct and undisputed invoice is due within sixty
           (60) days following Halcyon's receipt of that invoice, which Halcyon
           shall acknowledge promptly upon receipt.
+        parameter_values: {payment_term_days: 60}
     parameters:
       - key: payment_term_days
         label: Days to pay an invoice
@@ -222,6 +226,7 @@ rules:
           is lower. No late fee accrues on any amount that Halcyon disputes in
           good faith under the dispute procedure in this Agreement until that
           dispute is resolved.
+        parameter_values: {late_fee_monthly_rate_percent: 1}
       - kind: fallback
         rung: 1
         label: 1.5% a month, same carve-out
@@ -232,6 +237,7 @@ rules:
           percent (1.5%) per month or the maximum rate permitted by applicable
           law, whichever is lower, excluding any amount under good-faith
           dispute.
+        parameter_values: {late_fee_monthly_rate_percent: 1.5}
       - kind: fallback
         rung: 2
         label: 2.0% a month
@@ -243,6 +249,7 @@ rules:
           Overdue, undisputed amounts accrue a late fee of two percent (2.0%)
           per month or the maximum rate permitted by applicable law, whichever
           is lower.
+        parameter_values: {late_fee_monthly_rate_percent: 2}
       - kind: acceptable_variant
         label: Annualized rate equivalent
         zone: green
@@ -382,6 +389,7 @@ rules:
           three percent (3%) and the increase in the Consumer Price Index for
           the preceding twelve (12) months, on at least sixty (60) days'
           prior written notice.
+        parameter_values: {renewal_increase_cap_percent: 3}
       - kind: fallback
         rung: 1
         label: Capped at 5%
@@ -391,6 +399,7 @@ rules:
           Upon each renewal, Vendor may increase the Fees by no more than five
           percent (5%) over the Fees in effect for the immediately preceding
           term, on at least sixty (60) days' prior written notice.
+        parameter_values: {renewal_increase_cap_percent: 5}
       - kind: fallback
         rung: 2
         label: Capped at 7%
@@ -402,6 +411,7 @@ rules:
           Upon each renewal, Vendor may increase the Fees by no more than
           seven percent (7%) over the Fees in effect for the immediately
           preceding term, on at least sixty (60) days' prior written notice.
+        parameter_values: {renewal_increase_cap_percent: 7}
       - kind: acceptable_variant
         label: Benchmark cap tied to list price
         zone: green
@@ -411,6 +421,7 @@ rules:
           then-current list price for the same scope of Services and (b) the
           Fees in effect for the immediately preceding term increased by no
           more than five percent (5%).
+        parameter_values: {renewal_increase_cap_percent: 5}
     parameters:
       - key: renewal_increase_cap_percent
         label: Maximum renewal price increase
@@ -702,6 +713,7 @@ rules:
           The initial term of this Agreement (the "Initial Term") commences
           on the Effective Date and continues for twelve (12) months, unless
           earlier terminated as provided in this Agreement.
+        parameter_values: {initial_term_months: 12}
       - kind: fallback
         rung: 1
         label: 24-month Initial Term
@@ -711,6 +723,7 @@ rules:
           The Initial Term commences on the Effective Date and continues for
           twenty-four (24) months, unless earlier terminated as provided in
           this Agreement.
+        parameter_values: {initial_term_months: 24}
       - kind: fallback
         rung: 2
         label: 36-month Initial Term
@@ -722,6 +735,7 @@ rules:
           The Initial Term commences on the Effective Date and continues for
           thirty-six (36) months, unless earlier terminated as provided in
           this Agreement.
+        parameter_values: {initial_term_months: 36}
       - kind: acceptable_variant
         label: Dated Initial Term
         zone: green
@@ -730,6 +744,7 @@ rules:
           This Agreement commences on the Effective Date and continues
           through [date], twelve (12) months later, unless earlier
           terminated as provided in this Agreement.
+        parameter_values: {initial_term_months: 12}
     parameters:
       - key: initial_term_months
         label: Length of the Initial Term
@@ -1034,6 +1049,7 @@ rules:
           notice to Vendor. Upon such termination, Vendor shall refund to
           Halcyon a pro-rata portion of any Fees prepaid for the remainder of
           the Term following the effective date of termination.
+        parameter_values: {tfc_notice_days: 30}
       - kind: fallback
         rung: 1
         label: Any time, 60 days' notice, pro-rata refund
@@ -1044,6 +1060,7 @@ rules:
           time and for any or no reason, upon sixty (60) days' prior written
           notice to Vendor, with a pro-rata refund of any Fees prepaid for the
           remainder of the Term.
+        parameter_values: {tfc_notice_days: 60}
       - kind: fallback
         rung: 2
         label: After month 12, 90 days' notice, no refund
@@ -1066,6 +1083,7 @@ rules:
           any Service, for its convenience upon written notice to Vendor in
           accordance with the notice period specified in the Order Form,
           which shall not be shorter than thirty (30) days.
+        parameter_values: {tfc_notice_days: 30}
     parameters:
       - key: tfc_notice_days
         label: Notice days to exercise termination for convenience
@@ -1221,6 +1239,7 @@ rules:
           breaches this Agreement and fails to cure that breach within
           fifteen (15) days after written notice describing the breach in
           reasonable detail.
+        parameter_values: {vendor_cure_period_days: 15}
       - kind: fallback
         rung: 1
         label: 20-day cure for Vendor's breach
@@ -1231,6 +1250,7 @@ rules:
           this Agreement and fails to cure that breach within twenty (20)
           days after written notice describing the breach in reasonable
           detail.
+        parameter_values: {vendor_cure_period_days: 20}
       - kind: fallback
         rung: 2
         label: 30-day cure for Vendor's breach
@@ -1243,6 +1263,7 @@ rules:
           this Agreement and fails to cure that breach within thirty (30)
           days after written notice describing the breach in reasonable
           detail.
+        parameter_values: {vendor_cure_period_days: 30}
       - kind: acceptable_variant
         label: Shorter cure for failure to perform the Services
         zone: green
@@ -1252,6 +1273,7 @@ rules:
           ten (10) Business Days after written notice, a failure to perform a
           material part of the Services, or within fifteen (15) days after
           written notice, any other material breach of this Agreement.
+        parameter_values: {vendor_cure_period_days: 10}
     parameters:
       - key: vendor_cure_period_days
         label: Vendor's cure period for a material breach
@@ -1392,6 +1414,7 @@ rules:
           in migrating Halcyon Data and related operations to a successor
           provider, for up to six (6) months following the effective date of
           termination, at the Fees in effect immediately before that date.
+        parameter_values: {transition_period_months: 6}
       - kind: fallback
         rung: 1
         label: 3 months, pre-termination rate
@@ -1404,6 +1427,7 @@ rules:
           in transition activities for up to three (3) months following the
           effective date of termination, at the Fees in effect immediately
           before that date.
+        parameter_values: {transition_period_months: 3}
       - kind: fallback
         rung: 2
         label: 1 month, list rate
@@ -1417,6 +1441,7 @@ rules:
           request, continue to provide the Services for up to one (1) month
           following the effective date of termination, at Vendor's
           then-current list rate for the Services.
+        parameter_values: {transition_period_months: 1}
       - kind: acceptable_variant
         label: Paid transition statement of work
         zone: green
@@ -1427,6 +1452,7 @@ rules:
           then-current professional services rate, available for a period of
           not less than three (3) months following expiry or termination of
           this Agreement.
+        parameter_values: {transition_period_months: 3}
     parameters:
       - key: transition_period_months
         label: Length of transition assistance
@@ -1573,6 +1599,7 @@ rules:
           ninety-nine and ninety-five hundredths percent (99.95%) of the time
           in each calendar month, excluding Scheduled Maintenance performed
           on at least five (5) days' prior notice.
+        parameter_values: {uptime_percent: 99.95}
       - kind: fallback
         rung: 1
         label: 99.9% monthly
@@ -1583,6 +1610,7 @@ rules:
           ninety-nine and nine-tenths percent (99.9%) of the time in each
           calendar month, excluding Scheduled Maintenance performed on at
           least five (5) days' prior notice.
+        parameter_values: {uptime_percent: 99.9}
       - kind: fallback
         rung: 2
         label: 99.5% monthly
@@ -1595,6 +1623,7 @@ rules:
           ninety-nine and five-tenths percent (99.5%) of the time in each
           calendar month, excluding Scheduled Maintenance performed on at
           least five (5) days' prior notice.
+        parameter_values: {uptime_percent: 99.5}
       - kind: acceptable_variant
         label: Quarterly measurement at an equivalent or higher level
         zone: green
@@ -1604,6 +1633,7 @@ rules:
           ninety-nine and ninety-five hundredths percent (99.95%) of the time
           in each calendar quarter, excluding Scheduled Maintenance performed
           on at least five (5) days' prior notice.
+        parameter_values: {uptime_percent: 99.95}
     parameters:
       - key: uptime_percent
         label: Minimum uptime commitment
@@ -1751,6 +1781,7 @@ rules:
           credits are in addition to, and not in place of, Halcyon's right to
           terminate this Agreement for a chronic failure and to recover
           losses that the credits do not cover.
+        parameter_values: {service_credit_cap_percent: 25}
       - kind: fallback
         rung: 1
         label: Up to 15%, not sole remedy
@@ -1763,6 +1794,7 @@ rules:
           month. These credits are in addition to, and not in place of,
           Halcyon's right to terminate this Agreement for a chronic failure
           and to recover losses that the credits do not cover.
+        parameter_values: {service_credit_cap_percent: 15}
       - kind: fallback
         rung: 2
         label: Up to 10%, sole remedy below the chronic-failure threshold
@@ -1776,6 +1808,7 @@ rules:
           Fees of up to ten percent (10%) of the Fees payable for that month,
           which is Halcyon's sole and exclusive remedy for that failure unless
           it is part of a chronic failure giving rise to a right to terminate.
+        parameter_values: {service_credit_cap_percent: 10}
       - kind: acceptable_variant
         label: Sliding-scale schedule reaching 25% in the worst band
         zone: green
@@ -1927,6 +1960,7 @@ rules:
           receiving that notice, if the acquirer is a competitor of Halcyon or
           does not maintain the certifications required of Vendor under this
           Agreement.
+        parameter_values: {change_of_control_notice_days: 5}
       - kind: fallback
         rung: 1
         label: 10 business days' notice, same exit right
@@ -1940,6 +1974,7 @@ rules:
           receiving that notice, if the acquirer is a competitor of Halcyon or
           does not maintain the certifications required of Vendor under this
           Agreement.
+        parameter_values: {change_of_control_notice_days: 10}
       - kind: fallback
         rung: 2
         label: 30 days' notice after closing, narrower exit right
@@ -1953,6 +1988,7 @@ rules:
           Agreement without penalty, with a pro-rata refund of prepaid Fees,
           within sixty (60) days after receiving that notice, if the acquirer
           is a direct competitor of Halcyon.
+        parameter_values: {change_of_control_notice_days: 30}
       - kind: acceptable_variant
         label: Deemed consent with notice and exit right
         zone: green
@@ -1965,6 +2001,7 @@ rules:
           Agreement without penalty if the acquirer is a competitor of
           Halcyon or does not maintain the certifications required under this
           Agreement.
+        parameter_values: {change_of_control_notice_days: 5}
     parameters:
       - key: change_of_control_notice_days
         label: Days to notify Halcyon of a Change of Control

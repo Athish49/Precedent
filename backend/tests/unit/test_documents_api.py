@@ -103,6 +103,19 @@ def _not_found_session() -> _FakeSession:
     return _FakeSession([_FakeResult(scalar=None)])
 
 
+def _sweep_noop() -> list[_FakeResult]:
+    """Two empty-result executes for `sweep_stale`'s own queries (stale
+    `processing` contracts, then stale `ingest_run` rows) -- task 7.4 wires
+    a lazy sweep into both GET /documents/{id} and POST .../reprocess, so
+    every test of those two routes now has these two canned results first.
+    """
+    return [_FakeResult(rows=[]), _FakeResult(rows=[])]
+
+
+def _not_found_session_after_sweep() -> _FakeSession:
+    return _FakeSession([*_sweep_noop(), _FakeResult(scalar=None)])
+
+
 # ---------------------------------------------------------------------------
 # POST /api/documents
 # ---------------------------------------------------------------------------
@@ -266,7 +279,7 @@ def test_upload_accepted_202() -> None:
 
 
 def test_get_document_not_found() -> None:
-    _override_session(_not_found_session())
+    _override_session(_not_found_session_after_sweep())
     response = client.get(f"/api/documents/{_UNKNOWN_ID}")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
@@ -291,7 +304,7 @@ def test_get_document_processing_has_empty_lists() -> None:
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
-    session = _FakeSession([_FakeResult(scalar=contract)])
+    session = _FakeSession([*_sweep_noop(), _FakeResult(scalar=contract)])
     _override_session(session)
 
     response = client.get(f"/api/documents/{contract_id}")
@@ -376,6 +389,7 @@ def test_get_document_ready_full_shape() -> None:
 
     session = _FakeSession(
         [
+            *_sweep_noop(),
             _FakeResult(scalar=contract),  # contract row
             _FakeResult(scalar=9),  # page_count
             _FakeResult(rows=[(contract_party, party)]),  # parties
@@ -522,7 +536,7 @@ def test_get_text_returns_canonical_text() -> None:
 
 
 def test_reprocess_not_found() -> None:
-    _override_session(_not_found_session())
+    _override_session(_not_found_session_after_sweep())
     response = client.post(f"/api/documents/{_UNKNOWN_ID}/reprocess")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
@@ -540,7 +554,9 @@ def test_reprocess_returns_409_when_flag_exists() -> None:
 
     session = _FakeSession(
         [
+            *_sweep_noop(),
             _FakeResult(scalar=contract),  # contract lookup
+            _FakeResult(rows=[]),  # ingest_repo.latest_run (not pending)
             _FakeResult(scalar=flag_id),  # has_flag
             _FakeResult(scalar=None),  # has_redline
         ]
@@ -552,6 +568,30 @@ def test_reprocess_returns_409_when_flag_exists() -> None:
     assert response.json()["error"]["code"] == "has_analysis"
 
 
+def test_reprocess_returns_409_while_version_pending() -> None:
+    """R1 fix item 9 / U6: a running `ingest_run` on the current version
+    blocks reprocess outright, force or not -- the check happens before
+    the has_flag/has_redline/force logic even runs.
+    """
+    contract_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    contract = _reprocess_contract(contract_id, version_id)
+    running_run = SimpleNamespace(status="running")
+
+    session = _FakeSession(
+        [
+            *_sweep_noop(),
+            _FakeResult(scalar=contract),  # contract lookup
+            _FakeResult(rows=[running_run]),  # ingest_repo.latest_run (pending)
+        ]
+    )
+    _override_session(session)
+
+    response = client.post(f"/api/documents/{contract_id}/reprocess?force=true")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "version_pending"
+
+
 def test_reprocess_force_discards_analysis_and_returns_202() -> None:
     contract_id = uuid.uuid4()
     version_id = uuid.uuid4()
@@ -560,10 +600,13 @@ def test_reprocess_force_discards_analysis_and_returns_202() -> None:
 
     session = _FakeSession(
         [
+            *_sweep_noop(),
             _FakeResult(scalar=contract),  # contract lookup
+            _FakeResult(rows=[]),  # ingest_repo.latest_run (not pending)
             _FakeResult(scalar=flag_id),  # has_flag
             _FakeResult(scalar=None),  # has_redline
-            _FakeResult(),  # delete flag rows
+            _FakeResult(scalar=None),  # decided-redline check (only proposed)
+            _FakeResult(),  # delete analysis_run rows (cascades)
         ]
     )
     _override_session(session)
@@ -595,9 +638,12 @@ def test_reprocess_force_deletes_analysis_run_not_flag_or_redline_directly() -> 
 
     session = _FakeSession(
         [
+            *_sweep_noop(),
             _FakeResult(scalar=contract),  # contract lookup
+            _FakeResult(rows=[]),  # ingest_repo.latest_run (not pending)
             _FakeResult(scalar=flag_id),  # has_flag
             _FakeResult(scalar=None),  # has_redline
+            _FakeResult(scalar=None),  # decided-redline check (only proposed)
             _FakeResult(),  # delete analysis_run rows (cascades)
         ]
     )
@@ -616,6 +662,41 @@ def test_reprocess_force_deletes_analysis_run_not_flag_or_redline_directly() -> 
     assert "DELETE FROM flag" not in compiled
     assert "DELETE FROM redline" not in compiled
     assert "decision_event" not in compiled
+    # Scoped to the current version only (C8/U6), not every run the
+    # contract has ever had.
+    assert "contract_version_id" in compiled
+
+
+def test_reprocess_force_refused_with_decided_redlines() -> None:
+    """C8/U6: force must never discard a redline a reviewer already
+    accepted or rejected on the current version. No delete statement is
+    issued at all -- the route raises before reaching it.
+    """
+    contract_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    contract = _reprocess_contract(contract_id, version_id)
+    flag_id = uuid.uuid4()
+    decided_redline_id = uuid.uuid4()
+
+    session = _FakeSession(
+        [
+            *_sweep_noop(),
+            _FakeResult(scalar=contract),  # contract lookup
+            _FakeResult(rows=[]),  # ingest_repo.latest_run (not pending)
+            _FakeResult(scalar=flag_id),  # has_flag
+            _FakeResult(scalar=None),  # has_redline
+            _FakeResult(scalar=decided_redline_id),  # decided-redline check (found one)
+        ]
+    )
+    _override_session(session)
+
+    response = client.post(f"/api/documents/{contract_id}/reprocess?force=true")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "decided_redlines"
+    # No delete was ever issued (the canned results would raise if the
+    # route tried to execute() a 6th statement, but double-check directly).
+    assert len(session.executed_statements) == 7
+    assert contract.status == "ready"
 
 
 def test_reprocess_no_existing_analysis_returns_202() -> None:
@@ -625,7 +706,9 @@ def test_reprocess_no_existing_analysis_returns_202() -> None:
 
     session = _FakeSession(
         [
+            *_sweep_noop(),
             _FakeResult(scalar=contract),  # contract lookup
+            _FakeResult(rows=[]),  # ingest_repo.latest_run (not pending)
             _FakeResult(scalar=None),  # has_flag
             _FakeResult(scalar=None),  # has_redline
         ]

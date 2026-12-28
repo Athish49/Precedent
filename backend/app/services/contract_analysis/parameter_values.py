@@ -296,6 +296,23 @@ def _parse_duration_days(text: str, unit: str | None) -> ParsedValue | None:
     return ParsedValue(value=num * factor, normalized_unit="days")
 
 
+def days_per_unit(unit: str | None) -> float | None:
+    """Public lookup into the day-conversion table above, for callers (the
+    evaluator) that must express an already-converted day count back in a
+    parameter's declared ``unit`` (``months``/``years``/``weeks``) before
+    comparing it with limits authored in that unit (task 1.5 / plan §R7:
+    ``duration_days`` values are always parsed to a day count, but a
+    playbook can declare ``green_limit``/``yellow_limit`` in months, so the
+    comparison has to convert back). Returns ``None`` for ``"days"``/unset
+    (no conversion needed) and for anything not in the table, such as
+    ``"business days"`` — those are never day-converted in the first place
+    (see ``_parse_duration_days``), so they must not be divided here either.
+    """
+    if not unit:
+        return None
+    return _DAYS_PER_UNIT.get(unit.strip().lower())
+
+
 def _unit_to_days_factor(unit_word: str | None, declared_unit: str | None) -> float | None:
     if unit_word is not None:
         singular = unit_word.rstrip("s")

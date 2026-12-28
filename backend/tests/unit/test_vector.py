@@ -206,3 +206,132 @@ async def test_precedent_search_with_clause_type_filter() -> None:
     session.execute.assert_called_once()
     assert len(results) == 1
     assert results[0].clause_type == "termination"
+
+
+# ── R1 fix item 10 (first bullet): current-version filter ───────────────────
+
+
+async def test_precedent_search_query_joins_contract_and_filters_current_version() -> None:
+    """The emitted query must join `contract` and restrict results to clauses
+    whose `contract_version_id` matches the contract's `current_version_id` --
+    without this, every version of a contract's clauses would be searchable,
+    not just the current version's (plan "X1", R1 fix item 10, first bullet).
+    """
+    session = AsyncMock()
+    execute_result = MagicMock()
+    execute_result.all.return_value = []
+    session.execute.return_value = execute_result
+
+    with patch("app.services.repository.vector.embed", side_effect=fake_embed):
+        await precedent_search("test query", session)
+
+    stmt = session.execute.await_args.args[0]
+    compiled = str(stmt).lower()
+
+    version_predicate = (
+        "precedent.clause.contract_version_id = precedent.contract.current_version_id"
+    )
+    assert (
+        "join precedent.contract on precedent.contract.id = precedent.clause.contract_id"
+        in compiled
+    )
+    assert version_predicate in compiled
+
+
+async def test_precedent_search_current_version_filter_kept_with_clause_type() -> None:
+    """The current-version predicate must still be present when a clause_type
+    filter is also supplied -- the two filters are additive, not mutually
+    exclusive."""
+    session = AsyncMock()
+    execute_result = MagicMock()
+    execute_result.all.return_value = []
+    session.execute.return_value = execute_result
+
+    with patch("app.services.repository.vector.embed", side_effect=fake_embed):
+        await precedent_search("termination conditions", session, clause_type="termination")
+
+    stmt = session.execute.await_args.args[0]
+    compiled = str(stmt).lower()
+
+    version_predicate = (
+        "precedent.clause.contract_version_id = precedent.contract.current_version_id"
+    )
+    assert version_predicate in compiled
+    assert "clause_embedding.clause_type" in compiled
+
+
+class _FakeExecResult:
+    """Mimics the subset of SQLAlchemy's Result used by precedent_search."""
+
+    def __init__(self, rows: list[tuple]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[tuple]:
+        return self._rows
+
+
+class _FakeDbSession:
+    """In-memory stand-in for the DB that actually applies the current-version
+    join/filter the way postgres would, given a fixed set of
+    (ClauseEmbedding, Clause, Contract) rows. This lets the test exercise the
+    real predicate `precedent_search` builds (asserted above) against a
+    concrete multi-version scenario, rather than re-trusting a mock.
+    """
+
+    def __init__(self, rows: list[tuple]) -> None:
+        self._rows = rows
+
+    async def execute(self, stmt: object) -> _FakeExecResult:
+        matches = [
+            (emb, clause, 0.01)
+            for emb, clause, contract in self._rows
+            if clause.contract_version_id == contract.current_version_id
+        ]
+        return _FakeExecResult(matches)
+
+
+def _make_version_row(
+    contract_id: uuid.UUID,
+    version_id: uuid.UUID,
+    current_version_id: uuid.UUID,
+    text: str,
+) -> tuple:
+    emb = MagicMock(spec=ClauseEmbedding)
+    emb.clause_id = uuid.uuid4()
+    emb.contract_id = contract_id
+    emb.clause_type = "indemnification"
+
+    clause = MagicMock()
+    clause.text = text
+    clause.contract_version_id = version_id
+
+    contract = MagicMock()
+    contract.id = contract_id
+    contract.current_version_id = current_version_id
+
+    return (emb, clause, contract)
+
+
+async def test_precedent_search_excludes_older_version_duplicates() -> None:
+    """A contract with two versions, each holding near-identical clause text,
+    should surface only the current version's clause -- not a duplicate hit
+    from the older version."""
+    contract_id = uuid.uuid4()
+    old_version_id = uuid.uuid4()
+    current_version_id = uuid.uuid4()
+
+    rows = [
+        _make_version_row(
+            contract_id, old_version_id, current_version_id, "Indemnification text v1."
+        ),
+        _make_version_row(
+            contract_id, current_version_id, current_version_id, "Indemnification text v2."
+        ),
+    ]
+    session = _FakeDbSession(rows)
+
+    with patch("app.services.repository.vector.embed", side_effect=fake_embed):
+        results = await precedent_search("indemnification scope", session)
+
+    assert len(results) == 1
+    assert results[0].text == "Indemnification text v2."

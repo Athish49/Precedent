@@ -158,6 +158,24 @@ async def test_get_current_run_returns_none_when_no_run_exists() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_current_run_scopes_by_contract_current_version_id() -> None:
+    """Task 7.5 / R1 fix item 9 (S2 side): the query joins to ``contract``
+    and filters on ``contract.current_version_id`` (or a run with no
+    ``contract_version_id`` at all), so a run left ``is_current`` on a
+    version the contract has since moved on from is never returned."""
+    contract_id = uuid.uuid4()
+    session = _FakeSession(results=[_FakeResult([])])
+
+    await analysis_repo.get_current_run(session, contract_id)
+
+    sql = _compiled(session.executed[0])
+    assert "JOIN precedent.contract" in sql
+    assert "current_version_id" in sql
+    assert "is_current" in sql
+    assert _uuid_literal(contract_id) in sql
+
+
+@pytest.mark.asyncio
 async def test_list_runs_orders_most_recent_first() -> None:
     contract_id = uuid.uuid4()
     older = AnalysisRun(

@@ -6,9 +6,10 @@ All DB and service calls are mocked — no real database or LLM.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.routes.obligations import _get_session
@@ -24,14 +25,21 @@ async def _mock_get_session():
     yield mock_session
 
 
-app.dependency_overrides[_get_session] = _mock_get_session
-
 client = TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture(autouse=True)
+def _override_get_session():
+    app.dependency_overrides[_get_session] = _mock_get_session
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(_get_session, None)
 
 _CONTRACT_ID = uuid.uuid4()
 _ALERT_ID = uuid.uuid4()
 
-_NOW = datetime(2026, 8, 26, 12, 0, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 8, 26, 12, 0, 0, tzinfo=UTC)
 
 
 def _make_obligation(**kwargs) -> Obligation:

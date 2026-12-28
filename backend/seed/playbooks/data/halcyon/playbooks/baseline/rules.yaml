@@ -398,6 +398,7 @@ rules:
           party may commence formal proceedings. This section does not apply
           to a request for injunctive or other equitable relief or to an
           action to collect undisputed amounts owed.
+        parameter_values: {escalation_period_days: 10}
       - kind: fallback
         rung: 1
         label: Forty-five-day escalation with carve-outs
@@ -413,6 +414,7 @@ rules:
           This section does not apply to a request for injunctive or other
           equitable relief or to an action to collect undisputed amounts
           owed.
+        parameter_values: {escalation_period_days: 10}
       - kind: fallback
         rung: 2
         label: Sixty-day escalation, Fee collection no longer carved out
@@ -440,6 +442,7 @@ rules:
           days following written notice before either party initiates formal
           proceedings, provided that either party may seek injunctive relief
           or pursue collection of undisputed amounts at any time.
+        parameter_values: {escalation_period_days: 30}
     parameters:
       - key: escalation_period_days
         label: Days of required escalation before formal proceedings
@@ -1125,6 +1128,7 @@ rules:
           party, the other party may terminate this Agreement upon ninety
           (90) days' prior written notice given within ninety (90) days after
           it learns of the change of control.
+        parameter_values: {coc_termination_notice_days: 90}
       - kind: fallback
         rung: 1
         label: Competitor-only termination right, notice shortened to sixty days
@@ -1139,6 +1143,7 @@ rules:
           party, the other party may terminate this Agreement upon sixty
           (60) days' prior written notice given within sixty (60) days
           after it learns of the change of control.
+        parameter_values: {coc_termination_notice_days: 60}
       - kind: fallback
         rung: 2
         label: Unconditional termination right on thirty days' notice
@@ -1153,6 +1158,7 @@ rules:
           the other party may terminate this Agreement upon thirty (30)
           days' prior written notice, without regard to the identity of the
           acquiring entity.
+        parameter_values: {coc_termination_notice_days: 30}
       - kind: acceptable_variant
         label: Change of control defined by voting control percentage
         zone: green
@@ -2042,6 +2048,7 @@ rules:
           of the prepaid Fees for the unused portion of that term, and
           neither party has further liability to the other arising from the
           force majeure event itself.
+        parameter_values: {force_majeure_termination_trigger_days: 30}
       - kind: fallback
         rung: 1
         label: Thirty-day trigger, refund extended to any prepaid multi-year amount
@@ -2056,6 +2063,7 @@ rules:
           portion of the then-current term and for any future term already
           prepaid under a multi-year prepayment, and neither party has
           further liability arising from the event itself.
+        parameter_values: {force_majeure_termination_trigger_days: 30}
       - kind: fallback
         rung: 2
         label: Fifteen-day trigger, same broadened refund
@@ -2071,6 +2079,7 @@ rules:
           Fees shall receive a refund of the prepaid Fees for the unused
           portion of the then-current term and for any future term already
           prepaid under a multi-year prepayment.
+        parameter_values: {force_majeure_termination_trigger_days: 15}
       - kind: acceptable_variant
         label: Termination right and refund, counterparty phrasing
         zone: green
@@ -2081,6 +2090,7 @@ rules:
           more than thirty (30) days, the other party may terminate this
           Agreement by written notice, and any prepaid, unused Fees for the
           terminated portion of the then-current term shall be refunded.
+        parameter_values: {force_majeure_termination_trigger_days: 30}
     parameters:
       - key: force_majeure_termination_trigger_days
         label: Consecutive days of force majeure before either party may terminate

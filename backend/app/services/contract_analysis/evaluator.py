@@ -115,6 +115,7 @@ from app.schemas.playbook import (
     RulePositionResponse,
 )
 from app.services.contract_analysis.models import normalize_zone, worse_zone
+from app.services.contract_analysis.parameter_values import days_per_unit
 from app.services.playbook.routing import matches
 
 # ---------------------------------------------------------------------------
@@ -179,6 +180,12 @@ class EvaluationResult:
     position: RulePositionResponse | None = None
     non_negotiable: bool = False
     needs_judgment: bool = False
+    # Task 1.6 / U10: every parameter value actually extracted for this
+    # clause+rule, not just the one (``parameter_key``/``parameter_value``)
+    # that decided the zone -- callers that persist a flag can keep the full
+    # set (e.g. in ``detail["all_parameter_values"]``) without the deciding
+    # value's own meaning changing. ``None`` when nothing was extracted.
+    all_parameter_values: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -437,6 +444,29 @@ def _safe_ge(value: Any, limit: Any) -> bool:
         return False
 
 
+def _duration_value_in_declared_unit(parameter: RuleParameterResponse, value: Any) -> Any:
+    """Express a ``duration_days`` ``value`` back in the parameter's
+    declared ``unit`` before it is compared against ``green_limit``/
+    ``yellow_limit`` (plan §R7's "S2 bug": ``parameter_values`` always
+    parses a duration to a day count, e.g. "12 months" -> 360, but a
+    playbook can author its limits in months — ``green_limit: 12,
+    unit: months`` — so comparing the raw day count against 12 zones a
+    compliant 12-month clause yellow). Only ``months``/``years``/``weeks``
+    have a day-conversion factor to undo; ``"days"``, unset units, and
+    units with no entry in the table (e.g. ``"business days"``, which
+    ``parameter_values`` never day-converts to begin with) pass through
+    unchanged.
+    """
+    if getattr(parameter, "value_type", None) != "duration_days":
+        return value
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return value
+    factor = days_per_unit(getattr(parameter, "unit", None))
+    if not factor or factor == 1.0:
+        return value
+    return value / factor
+
+
 def zone_for_parameter(
     parameter: RuleParameterResponse,
     value: Any,
@@ -469,6 +499,8 @@ def zone_for_parameter(
     """
     if value is None:
         return "red"
+
+    value = _duration_value_in_declared_unit(parameter, value)
 
     context = context or {}
     green_limit, yellow_limit, _allowed_values, preferred_value = _effective_limits(
@@ -576,7 +608,7 @@ def _apply_rule_level_flags(rule: ResolvedRule, result: EvaluationResult) -> Eva
     return result
 
 
-def evaluate_finding(
+def _evaluate_finding_ladder(
     rule: ResolvedRule,
     extracted: ExtractedClause | dict[str, Any],
     context: dict[str, Any] | None = None,
@@ -786,3 +818,26 @@ def evaluate_finding(
             reason="No matching position or red line; deviation from the playbook",
         ),
     )
+
+
+def evaluate_finding(
+    rule: ResolvedRule,
+    extracted: ExtractedClause | dict[str, Any],
+    context: dict[str, Any] | None = None,
+) -> EvaluationResult:
+    """Wraps :func:`_evaluate_finding_ladder` to additionally carry every
+    extracted parameter value (task 1.6 / U10), not just the one that
+    decided the zone. Normalizes *extracted* once here so both this and the
+    ladder see the same ``ExtractedClause`` -- the ladder's own
+    ``isinstance`` normalization still runs too (cheap, and keeps it correct
+    when called directly, e.g. from tests)."""
+    normalized = _extracted_from_dict(rule, extracted) if isinstance(extracted, dict) else extracted
+    result = _evaluate_finding_ladder(rule, normalized, context)
+    if normalized.parameter_values:
+        result = dataclasses.replace(result, all_parameter_values=dict(normalized.parameter_values))
+    return result
+
+
+# Public alias (task 8.1 / U5): other pillars (Playbook's offerable_positions
+# et al.) need this without importing a name that looks private.
+effective_limits = _effective_limits

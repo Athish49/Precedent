@@ -66,6 +66,40 @@ def test_blank_anthropic_api_key_raises(monkeypatch: pytest.MonkeyPatch, blank: 
     assert "anthropic_api_key" in str(exc_info.value).lower()
 
 
+def test_own_org_names_parses_plain_comma_separated_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plain ``OWN_ORG_NAMES=A,B`` env value must not crash ``Settings()``.
+
+    Without ``NoDecode`` on the field, pydantic-settings tries ``json.loads``
+    on the raw env string before ``_parse_own_org_names`` ever runs, so the
+    exact value ``.env.example`` documents raised ``SettingsError``.
+    """
+    for k, v in _base_env().items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("OWN_ORG_NAMES", "Halcyon Systems,Halcyon Systems Ireland Ltd")
+    s = Settings(_env_file=None)
+    assert s.own_org_names == ["Halcyon Systems", "Halcyon Systems Ireland Ltd"]
+
+
+def test_own_org_names_parses_json_array_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A JSON-array value (the only form that worked before NoDecode was
+    added) must still parse, so a name containing a comma (e.g. "Acme,
+    Inc.") has a working way to be entered as a single element.
+    """
+    for k, v in _base_env().items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("OWN_ORG_NAMES", '["Acme, Inc.", "Acme UK Ltd"]')
+    s = Settings(_env_file=None)
+    assert s.own_org_names == ["Acme, Inc.", "Acme UK Ltd"]
+
+
+def test_own_org_names_blank_env_is_empty_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    for k, v in _base_env().items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("OWN_ORG_NAMES", "")
+    s = Settings(_env_file=None)
+    assert s.own_org_names == []
+
+
 def test_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     for k, v in _base_env().items():
         monkeypatch.setenv(k, v)
