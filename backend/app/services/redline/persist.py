@@ -253,7 +253,7 @@ async def persist_redline(
         opening_position: Task 6.1 follow-up / D4 -- the rung this redline
             was actually persisted as opening at (``generate.py``'s
             ``effective_opening``: ``LadderSelection.opening`` once
-            ``_generate_and_render`` has actually swapped
+            ``_generate_render_and_open`` has actually swapped
             ``redline_out.replacement_text``/``alternatives`` to match it),
             or ``None``. ``None`` (the default -- every existing call site,
             the ungoverned red-line path, and any call predating this

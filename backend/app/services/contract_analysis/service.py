@@ -584,10 +584,10 @@ async def analyze(
         # contains every descendant's text verbatim.
         descendant_families_by_clause = _descendant_families_by_top_clause(all_clauses)
 
-        # Layer 1 gets every resolved rule, grouped by clause family (not the
-        # one-rule-per-clause_type routing.rules_by_clause_type collapse), so
-        # every rule's red lines are checked and a family is "missing" only
-        # when none of its required rules is matched.
+        # Layer 1 gets every resolved rule, grouped by clause family (not
+        # collapsed to one rule per clause_type), so every rule's red lines
+        # are checked and a family is "missing" only when none of its
+        # required rules is matched.
         layer1_flags = run_layer1(
             contract_id,
             clauses,

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.analysis import _get_session as _analysis_get_session
+from app.api.deps import _get_session as _analysis_get_session
 from app.main import app
 
 mock_session = AsyncMock()

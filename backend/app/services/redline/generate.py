@@ -231,11 +231,11 @@ class _LLMPrepared:
     # today's seed data every time).
     target_clause_id: uuid.UUID
     # Non-None only when the target is a nested descendant of `clause`
-    # (`target.id != clause.id`) -- tells `_generate_and_render` to
+    # (`target.id != clause.id`) -- tells `_generate_render_and_open` to
     # generate against this span instead of the full level-1 text, and
     # splice the result back in afterwards. `None` (the common case today)
     # means "no splice; target is the level-1 clause" and
-    # `_generate_and_render` never touches these three at all.
+    # `_generate_render_and_open` never touches these three at all.
     target_text: str | None
     target_char_start: int | None
     target_char_end: int | None
@@ -315,7 +315,7 @@ def _compute_input_hash(
     Task 5.6 / P2-C: *secondary_flags* -- the other eligible/dependency
     flags on this same clause whose quote and detail now also reach the
     prompt as additional anchored issues (module docstring; see
-    ``_generate_and_render``) -- must invalidate the "unchanged" skip
+    ``_generate_render_and_open``) -- must invalidate the "unchanged" skip
     exactly like any other input, or a secondary issue that newly appears
     (or changes, or disappears) on this clause would never actually
     trigger a fresh call. Folded in as the *rendered prompt lines
@@ -361,6 +361,35 @@ def _compute_input_hash(
     return hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
 
 
+def _apply_target_rationale(
+    redline: Redline,
+    target_clause_id: uuid.UUID,
+    hold_reason: str | None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Set ``redline.target_clause_id`` and fold it, plus -- when set --
+    ``ladder_notices.hold_reason`` and any caller-supplied *extra* keys,
+    into ``redline.rationale``.
+
+    The common tail of ``generate_for_flags``'s rationale assembly, shared
+    by its deterministic red-line branch (no *extra*) and its LLM/phase-3
+    persist path (*extra* carries ``validation_warnings``/``full_rewrite``/
+    ``alt_source`` when applicable) -- both built this same dict inline
+    before this helper existed; this changes neither branch's resulting
+    keys, only where the assembly code lives.
+    """
+    redline.target_clause_id = target_clause_id
+    extra_rationale: dict[str, Any] = {"target_clause_id": str(target_clause_id)}
+    if hold_reason is not None:
+        extra_rationale["ladder_notices"] = {"hold_reason": hold_reason}
+    if extra:
+        extra_rationale.update(extra)
+    redline.rationale = {
+        **(getattr(redline, "rationale", None) or {}),
+        **extra_rationale,
+    }
+
+
 def _generate_render_and_open(
     clause_text: str,
     flag: FlagDTO,
@@ -384,7 +413,7 @@ def _generate_render_and_open(
     strict_render: bool = False,
     opening_position: Any | None = None,
     clause_heading_text: str | None = None,
-) -> tuple[Any, Any, list[dict], Any | None]:
+) -> tuple[llm_call.RedlineOut, render.RenderResult, list[dict], Any | None, dict[str, str]]:
     """The pure (no DB, no session) half of one LLM-backed redline: the
     ``smart``-tier call itself, plus the render that turns its output into
     tracked changes. Run inside ``asyncio.to_thread`` by phase 2, so any
@@ -500,9 +529,10 @@ def _generate_render_and_open(
     # the primary flag's own narrower span and be misread as
     # "interference" if render were still anchored to the primary alone.
     # Widen the span (in contract-level coordinates, same as flag's own)
-    # to cover every secondary flag that actually has one, mirroring the
-    # red_line_path branch's own model_copy widening above in this same
-    # file. Only ``render_flag`` changes; ``flag`` itself (quote,
+    # to cover every secondary flag that actually has one, the same kind
+    # of ``render_flag`` widening ``generate_for_flags``'s own red-line-path
+    # branch does for its own widening of the matched phrase span further
+    # below in this same file. Only ``render_flag`` changes; ``flag`` itself (quote,
     # deciding_parameter, the LLM call) is untouched.
     #
     # A secondary only widens the window when its quote actually resolves
@@ -965,27 +995,6 @@ def _generate_render_and_open(
     return redline_out, render_result, warnings, effective_opening, alt_sources
 
 
-def _generate_and_render(*args: Any, **kwargs: Any) -> tuple[Any, Any, list[dict]]:
-    """Back-compat 3-tuple wrapper around ``_generate_render_and_open``.
-
-    Every caller/test that predates task 6.1's D4 follow-up (and has no
-    reason to care about an opening-rung swap -- it never passes
-    ``opening_position``) calls this name and still gets exactly the
-    3-tuple it always has. Only ``generate_for_flags``'s own ``_run_one``
-    calls ``_generate_render_and_open`` directly, to get the 4th
-    (``effective_opening``) value it needs for ``persist.persist_redline``.
-    Keeping this thin wrapper under the old name, rather than changing
-    every existing call site's unpacking, means a test file this task
-    does not own (``test_validators.py``) needed no edits at all.
-
-    Task 6.4 / N16 (part 2) added a 5th return value (``alt_sources``,
-    this call's own ``{rung: "template"|"llm"|"verbatim"}`` provenance
-    map) for the exact same reason ``effective_opening`` is stripped here
-    rather than threaded through -- callers predating that task have no
-    use for it and keep getting the 3-tuple they always have.
-    """
-    *rest, _effective_opening, _alt_sources = _generate_render_and_open(*args, **kwargs)
-    return tuple(rest)  # type: ignore[return-value]
 
 
 async def generate_for_flags(
@@ -1403,11 +1412,7 @@ async def generate_for_flags(
             redlines.append(copy)
             continue
 
-        rule = (
-            routing.rule_for_flag(flag.rule_key, clause.clause_type, rules_by_key, {})
-            if flag.rule_key
-            else None
-        )
+        rule = routing.rule_for_flag(flag.rule_key, rules_by_key)
 
         # Task 5.8 / N10: the deepest clause under `clause` (the level-1
         # clause flag.clause_id always points at -- unchanged by this task)
@@ -1744,14 +1749,11 @@ async def generate_for_flags(
                 # generate.py, not the rationale-assembly steps in
                 # persist.py), so both are appended here and reflushed
                 # instead, same pattern as `ladder_notices` already used.
-                redline.target_clause_id = target.id
-                extra_rationale: dict = {"target_clause_id": str(target.id)}
-                if selection is not None and selection.hold_reason is not None:
-                    extra_rationale["ladder_notices"] = {"hold_reason": selection.hold_reason}
-                redline.rationale = {
-                    **(getattr(redline, "rationale", None) or {}),
-                    **extra_rationale,
-                }
+                _apply_target_rationale(
+                    redline,
+                    target.id,
+                    selection.hold_reason if selection is not None else None,
+                )
                 await session.flush()
         except IntegrityError:
             skipped.append({"flag_id": str(flag.id), "reason": "concurrent_insert"})
@@ -1898,7 +1900,7 @@ async def generate_for_flags(
                     input_hash=None if has_hard_fail else item.input_hash,
                     withheld_rungs=item.withheld_rungs,
                     # Task 6.1 follow-up / D4: `effective_opening` -- from
-                    # `_generate_and_render`'s own return, never
+                    # `_generate_render_and_open`'s own return, never
                     # `item.selection.opening` directly -- is `None` unless
                     # that function actually swapped `replacement_text` to
                     # match it (see its docstring). This is what makes D4
@@ -1915,14 +1917,11 @@ async def generate_for_flags(
                 # purely-optional keys below), always even when the target
                 # is `item.clause` itself -- same reasoning as the
                 # deterministic red-line branch above.
-                redline.target_clause_id = item.target_clause_id
-                extra_rationale: dict = {"target_clause_id": str(item.target_clause_id)}
-                if item.selection is not None and item.selection.hold_reason is not None:
-                    extra_rationale["ladder_notices"] = {"hold_reason": item.selection.hold_reason}
+                extra_rationale: dict[str, Any] = {}
                 if validation_warnings:
                     extra_rationale["validation_warnings"] = validation_warnings
                 # Task 5.10 step 3: `is True`, not a truthy check -- see
-                # `_generate_and_render`'s own matching guard for why (bare
+                # `_generate_render_and_open`'s own matching guard for why (bare
                 # `MagicMock()` test doubles for `redline_out`).
                 if getattr(redline_out, "full_rewrite", None) is True:
                     extra_rationale["full_rewrite"] = True
@@ -1933,10 +1932,12 @@ async def generate_for_flags(
                 # the ordinary LLM path, same as before this task.
                 if alt_sources:
                     extra_rationale["alt_source"] = alt_sources
-                redline.rationale = {
-                    **(getattr(redline, "rationale", None) or {}),
-                    **extra_rationale,
-                }
+                _apply_target_rationale(
+                    redline,
+                    item.target_clause_id,
+                    item.selection.hold_reason if item.selection is not None else None,
+                    extra_rationale,
+                )
                 await session.flush()
         except IntegrityError:
             skipped.append({"flag_id": str(item.flag.id), "reason": "concurrent_insert"})

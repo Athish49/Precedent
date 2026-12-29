@@ -19,18 +19,12 @@ async def create_redline(session: AsyncSession, redline: Redline) -> Redline:
     return redline
 
 
-async def get_redline(session: AsyncSession, redline_id: uuid.UUID) -> Redline | None:
-    """Return a single Redline by primary key, or None if not found."""
-    result = await session.execute(select(Redline).where(Redline.id == redline_id))
-    return result.scalar_one_or_none()
-
-
 async def get_redline_for_update(session: AsyncSession, redline_id: uuid.UUID) -> Redline | None:
     """Load one row with ``SELECT ... FOR UPDATE`` (plan P1-D). Every
-    toggle/refine/decision handler loads through this instead of the plain
-    ``get_redline``, so two concurrent decisions on the same redline
-    serialise: the second transaction's load blocks until the first
-    commits, then sees ``status`` already moved off ``proposed`` and gets
+    toggle/refine/decision handler loads through this, so two concurrent
+    decisions on the same redline serialise: the second transaction's load
+    blocks until the first commits, then sees ``status`` already moved off
+    ``proposed`` and gets
     ``app.services.redline.operations.RedlineNotProposedError``.
     """
     result = await session.execute(
@@ -42,15 +36,40 @@ async def get_redline_for_update(session: AsyncSession, redline_id: uuid.UUID) -
 async def get_redlines_for_contract(session: AsyncSession, contract_id: uuid.UUID) -> list[Redline]:
     """Return all redlines for a contract, oldest first.
 
-    Unscoped by run -- kept for ``app/services/intelligence/summarize.py``,
-    which wants every redline ever generated. Route handlers that mean "the
-    current/one run's redlines" use ``get_redlines_for_run`` or
+    Unscoped by run -- kept for ``scripts/backfill_heading_repair.py``,
+    which wants every redline ever generated for a contract (it has no
+    need for the joined ``Clause`` row that
+    ``get_redlines_with_clause_for_contract`` adds for
+    ``app/services/intelligence/summarize.py``). Route handlers that mean
+    "the current/one run's redlines" use ``get_redlines_for_run`` or
     ``get_redlines_for_review_run`` instead (plan P1-C / §B4: those two
     routes used to return every run's redlines)."""
     result = await session.execute(
         select(Redline).where(Redline.contract_id == contract_id).order_by(Redline.created_at)
     )
     return list(result.scalars().all())
+
+
+async def get_redlines_with_clause_for_contract(
+    session: AsyncSession, contract_id: uuid.UUID
+) -> list[tuple[Redline, Clause | None]]:
+    """Return all redlines for a contract (oldest first), each paired with
+    its ``Clause`` row via a LEFT OUTER JOIN on ``Redline.clause_id``.
+
+    ``Redline`` has no ``clause_type`` column of its own -- the readable
+    clause-type string lives on ``Clause.clause_type`` -- so a caller that
+    wants it (``app/services/intelligence/summarize.py``) needs this join
+    instead of ``get_redlines_for_contract``. The join is LEFT OUTER
+    because insertion redlines have ``clause_id IS NULL`` and must still
+    come back (with a ``None`` clause) rather than being dropped.
+    """
+    result = await session.execute(
+        select(Redline, Clause)
+        .outerjoin(Clause, Clause.id == Redline.clause_id)
+        .where(Redline.contract_id == contract_id)
+        .order_by(Redline.created_at)
+    )
+    return [(row[0], row[1]) for row in result.all()]
 
 
 async def get_redlines_for_run(
@@ -101,12 +120,6 @@ async def get_redlines_for_review_run(
         .order_by(Redline.created_at)
     )
     return list(result.scalars().all())
-
-
-async def update_redline(session: AsyncSession, redline: Redline) -> Redline:
-    """Flush a modified Redline row. Caller mutates fields before calling."""
-    await session.flush()
-    return redline
 
 
 async def get_existing_redline_for_clause(

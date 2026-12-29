@@ -58,7 +58,7 @@ async def test_draft_clause_frequency_hit() -> None:
     from app.services.drafting.frequency_tracker import FrequencyResult
 
     session = _mock_session()
-    freq_result = FrequencyResult(text="Standard liability cap clause.", frequency=5, scoped=True)
+    freq_result = FrequencyResult(text="Standard liability cap clause.", frequency=5)
 
     with (
         patch(
@@ -228,7 +228,7 @@ async def test_draft_clause_playbook_miss_no_rule_falls_through_to_frequency() -
 
     session = _mock_session()
     resolved = SimpleNamespace(rules=[])  # no rule for this clause type
-    freq_result = FrequencyResult(text="Standard liability cap clause.", frequency=5, scoped=True)
+    freq_result = FrequencyResult(text="Standard liability cap clause.", frequency=5)
 
     with (
         patch(
@@ -404,7 +404,7 @@ async def test_draft_clause_mode_frequency_skips_playbook() -> None:
     from app.services.drafting.frequency_tracker import FrequencyResult
 
     session = _mock_session()
-    freq_result = FrequencyResult(text="Most common clause.", frequency=3, scoped=True)
+    freq_result = FrequencyResult(text="Most common clause.", frequency=3)
 
     with (
         patch("app.services.drafting.service.playbook_routing.resolve") as resolve_mock,

@@ -10,13 +10,10 @@ picked up with zero changes to any other routes file.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from typing import Annotated
 
-from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter
 
-from app.db.base import get_session_factory
+from app.api.deps import SessionDep
 from app.schemas.playbook_testing import (
     CaseResultResponse,
     GroupStatsResponse,
@@ -27,15 +24,6 @@ from app.services.playbook import testing as test_runner
 from app.services.playbook import versions as versions_service
 
 router = APIRouter(tags=["playbooks"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 def _group_response(groups: dict[str, test_runner.GroupStats]) -> dict[str, GroupStatsResponse]:

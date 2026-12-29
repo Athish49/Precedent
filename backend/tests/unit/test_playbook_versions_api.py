@@ -18,8 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.playbook_versions import _get_session as _pv_get_session
-from app.api.routes.playbooks import _get_session as _pb_get_session
+from app.api.deps import _get_session as _pv_get_session
 from app.db.models.playbook import (
     PlaybookRule,
     PlaybookVersion,
@@ -184,26 +183,20 @@ def _make_red_line(
 
 @pytest.fixture(autouse=True)
 def _reset():
-    # ``app.api.routes.playbooks._get_session`` is overridden both here and
-    # in ``test_playbooks_api.py`` (same dependency key: both exercise
-    # routes in ``playbooks.py``). Save/restore around each test rather than
-    # setting it once at import time, so this file's tests and that file's
-    # tests give each other back whatever override was in place before —
+    # The same dependency key (``app.api.deps._get_session``) is overridden
+    # both here and in ``test_playbooks_api.py``, since both exercise
+    # routes built on it. Save/restore around each test rather than setting
+    # it once at import time, so this file's tests and that file's tests
+    # give each other back whatever override was in place before —
     # correct regardless of which module pytest collects first.
-    previous_pv = app.dependency_overrides.get(_pv_get_session)
-    previous_pb = app.dependency_overrides.get(_pb_get_session)
+    previous = app.dependency_overrides.get(_pv_get_session)
     app.dependency_overrides[_pv_get_session] = _mock_get_session
-    app.dependency_overrides[_pb_get_session] = _mock_get_session
     _reset_session()
     yield
-    if previous_pv is not None:
-        app.dependency_overrides[_pv_get_session] = previous_pv
+    if previous is not None:
+        app.dependency_overrides[_pv_get_session] = previous
     else:
         app.dependency_overrides.pop(_pv_get_session, None)
-    if previous_pb is not None:
-        app.dependency_overrides[_pb_get_session] = previous_pb
-    else:
-        app.dependency_overrides.pop(_pb_get_session, None)
 
 
 # ---------------------------------------------------------------------------

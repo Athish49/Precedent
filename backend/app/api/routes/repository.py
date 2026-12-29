@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import AsyncIterator
 from datetime import date, datetime
-from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, Query, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Form, Query, Response, UploadFile
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import SessionDep
 from app.api.errors import AppError
 from app.db.base import get_session_factory
 from app.db.repositories.contract_repo import get_contract as repo_get_contract
@@ -51,16 +49,9 @@ def _sanitize_filename(name: str | None) -> str:
 
 router = APIRouter(tags=["repository"])
 
+
 # ── Session dependency ────────────────────────────────────────────────────────
 
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 # ── Response models ───────────────────────────────────────────────────────────
 

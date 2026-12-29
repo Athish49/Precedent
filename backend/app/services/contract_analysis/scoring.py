@@ -51,7 +51,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from app.services.contract_analysis.models import AnalysisFlag, normalize_zone
+from app.services.contract_analysis.models import SEVERITY_RANK, AnalysisFlag, normalize_zone
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -62,13 +62,6 @@ _SEVERITY_BASE: dict[str, float] = {
     "low": 1.0,
     "medium": 3.0,
     "high": 9.0,
-}
-
-# Explicit ordering used for max_clause_severity — never rely on str ordering.
-_SEVERITY_ORDER: dict[str, int] = {
-    "low": 1,
-    "medium": 2,
-    "high": 3,
 }
 
 # Explicit ordering used for max_zone — same reasoning: zone names must not
@@ -96,11 +89,6 @@ WEIGHTS_VERSION = "v2"
 # ---------------------------------------------------------------------------
 # Duck-typed shapes this module reads but does not own
 # ---------------------------------------------------------------------------
-
-
-@runtime_checkable
-class _ZonedFlag(Protocol):
-    zone: str | None
 
 
 @runtime_checkable
@@ -179,7 +167,7 @@ def _normalize_severity(severity: str | None) -> str:
     Mirrors ``normalize_zone``'s fail-closed stance — an unrecognized
     severity string must not silently score as the *cheapest* case.
     """
-    if severity in _SEVERITY_ORDER:
+    if severity in SEVERITY_RANK:
         return severity
     return "high"
 
@@ -219,8 +207,8 @@ def _dedup_flags(flags: list[AnalysisFlag]) -> list[AnalysisFlag]:
         kept = best.get(key)
         if (
             kept is None
-            or _SEVERITY_ORDER[_normalize_severity(flag.severity)]
-            > _SEVERITY_ORDER[_normalize_severity(kept.severity)]
+            or SEVERITY_RANK[_normalize_severity(flag.severity)]
+            > SEVERITY_RANK[_normalize_severity(kept.severity)]
         ):
             best[key] = flag
     return list(best.values())
@@ -294,7 +282,7 @@ def score_flags(
         points = base * weight
         total += points
 
-        order = _SEVERITY_ORDER[severity]
+        order = SEVERITY_RANK[severity]
         if order > max_order:
             max_order = order
             max_severity = severity

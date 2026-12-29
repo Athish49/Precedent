@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from typing import Annotated
 
-from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter
 
-from app.db.base import get_session_factory
+from app.api.deps import SessionDep
 from app.schemas.intelligence import (
     ClauseRefDTO,
     EasyPromptRequest,
@@ -27,15 +24,6 @@ from app.services.intelligence import research as research_service
 from app.services.intelligence import summarize as summarize_service
 
 router = APIRouter(tags=["intelligence"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 @router.post("/intelligence/{contract_id}/summarize", response_model=SummaryResponse)

@@ -21,6 +21,8 @@ from uuid import UUID, uuid4
 
 from rapidfuzz import fuzz
 
+from app.core.diff.text_normalize import QUOTE_DASH_TRANSLATION, WHITESPACE_RE
+
 # ---------------------------------------------------------------------------
 # Input / output shapes
 # ---------------------------------------------------------------------------
@@ -71,20 +73,6 @@ SPLIT_PARTIAL_RATIO_THRESHOLD = 90
 # Normalisation (used for the norm-hash and fuzzy passes only)
 # ---------------------------------------------------------------------------
 
-_QUOTE_DASH_TRANSLATION = str.maketrans(
-    {
-        "‘": "'",
-        "’": "'",
-        "‚": "'",
-        "“": '"',
-        "”": '"',
-        "„": '"',
-        "–": "-",
-        "—": "-",
-        "−": "-",
-    }
-)
-
 # A leading numbering label: "11.1 ", "Article 7 - ", "Section 9.", "(a) ",
 # "(iv) ". Applied repeatedly so a combined label like "9.3(a)" is fully
 # stripped.
@@ -102,21 +90,18 @@ _CROSS_REF_RE = re.compile(
     re.IGNORECASE,
 )
 
-_WHITESPACE_RE = re.compile(r"\s+")
-
-
 def normalize_text(text: str | None) -> str:
     if not text:
         return ""
     t = unicodedata.normalize("NFKC", text)
-    t = t.translate(_QUOTE_DASH_TRANSLATION)
+    t = t.translate(QUOTE_DASH_TRANSLATION)
     # Strip leading labels, possibly more than one in sequence.
     prev = None
     while prev != t:
         prev = t
         t = _LEADING_LABEL_RE.sub("", t, count=1)
     t = _CROSS_REF_RE.sub("section #", t)
-    t = _WHITESPACE_RE.sub(" ", t).strip()
+    t = WHITESPACE_RE.sub(" ", t).strip()
     return t.lower()
 
 

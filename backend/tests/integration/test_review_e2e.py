@@ -174,11 +174,6 @@ async def test_review_pipeline_e2e():
             return_value=analysis,
         ),
         patch(
-            f"{_PIPE_MODULE}.review_run_repo.create_review_run",
-            new_callable=AsyncMock,
-            return_value=run,
-        ),
-        patch(
             f"{_PIPE_MODULE}.analysis_repo.get_current_run",
             new_callable=AsyncMock,
             return_value=None,
@@ -208,7 +203,7 @@ async def test_review_pipeline_e2e():
         session.commit = AsyncMock()
 
         from app.workflows.review_pipeline import run_pipeline
-        pipeline = await run_pipeline(session, contract_id)
+        pipeline = await run_pipeline(session, run, contract_id)
 
         assert pipeline.contract_id == contract_id
         assert pipeline.stance_mode == "balanced"

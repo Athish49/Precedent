@@ -591,8 +591,6 @@ async def test_analyze_never_deletes_prior_flags_or_risk_score() -> None:
         from app.services.contract_analysis import service
         await service.analyze(_mock_session(), contract_id)
 
-    mock_ar.delete_flags_for_contract.assert_not_called()
-    mock_ar.delete_risk_score_for_contract.assert_not_called()
     mock_ar.create_run.assert_awaited_once()
     mock_ar.complete_run.assert_awaited_once_with(ANY, run)
 

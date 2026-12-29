@@ -20,7 +20,7 @@ from app.core.llm.schemas.redline import RedlineOut
 from app.schemas.analysis import FlagDTO
 from app.services.redline import glossary, validators
 from app.services.redline import operations as ops_module
-from app.services.redline.generate import _generate_and_render
+from app.services.redline.generate import _generate_render_and_open
 from app.services.redline.render import RenderResult
 from tests.fake_llm import FakeLLMGateway
 
@@ -458,7 +458,7 @@ def _render_result() -> RenderResult:
 
 
 def _call_generate_and_render(clause_text: str = "Original clause text.") -> tuple:
-    return _generate_and_render(
+    return _generate_render_and_open(
         clause_text,
         _flag(),
         None,  # preferred_language
@@ -469,7 +469,7 @@ def _call_generate_and_render(clause_text: str = "Original clause text.") -> tup
         None,  # rule
         None,  # context
         0,  # clause_char_start
-    )
+    )[:3]
 
 
 @pytest.mark.asyncio
@@ -489,7 +489,7 @@ async def test_generate_and_render_fills_placeholder_from_field_values() -> None
         patch(f"{_GEN_MODULE}.llm_call.generate_redline", return_value=model_output),
         patch(f"{_GEN_MODULE}.render.render", side_effect=_fake_render),
     ):
-        redline_out, _rr, _warnings = _generate_and_render(
+        redline_out, _rr, _warnings, *_ = _generate_render_and_open(
             "Original clause text.",
             _flag(),
             None,  # preferred_language

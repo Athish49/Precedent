@@ -3,8 +3,8 @@ applying model-proposed ``{find, replace}`` edits to clause text by
 locating the ``find`` string ("anchor") in the text rather than trusting
 character offsets from the model.
 
-This module is deliberately standalone: nothing else imports it yet.
-Task 5.10 wires it into ``generate.py`` / ``operations.py`` / ``render.py``.
+Wired into ``generate.py`` and ``operations.py`` (``anchors.sentence_bounds``);
+``render.py``'s own docstring documents the same usage.
 
 Design summary (see module docstrings below for the fine print):
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.analysis import AnalysisRun, Flag, RiskScore
@@ -94,16 +94,6 @@ async def get_risk_score_for_run(session: AsyncSession, run_id: uuid.UUID) -> Ri
         .limit(1)
     )
     return result.scalar_one_or_none()
-
-
-async def delete_flags_for_contract(session: AsyncSession, contract_id: uuid.UUID) -> None:
-    """Delete all flags for a contract (used before re-analysis)."""
-    await session.execute(delete(Flag).where(Flag.contract_id == contract_id))
-
-
-async def delete_risk_score_for_contract(session: AsyncSession, contract_id: uuid.UUID) -> None:
-    """Delete all risk scores for a contract (used before re-analysis)."""
-    await session.execute(delete(RiskScore).where(RiskScore.contract_id == contract_id))
 
 
 # ---------------------------------------------------------------------------

@@ -21,7 +21,7 @@ character fragments.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Literal
 
 from diff_match_patch import diff_match_patch
@@ -237,3 +237,13 @@ def diff(
             dmp.diff_cleanupSemantic(raw_diffs)
 
     return _changes_from_diffs(raw_diffs)
+
+
+def changes_to_json(original: str, revised: str) -> list[dict]:
+    """Word-mode diff *original* against *revised* and return the result as
+    a list of plain (JSON-serialisable) ``Change`` dicts -- the shape
+    ``Redline.tracked_changes`` is stored/returned in. Shared by
+    ``app.services.redline.operations`` and
+    ``scripts/backfill_heading_repair.py``, which must compute tracked
+    changes exactly the same way a fresh generation would."""
+    return [asdict(c) for c in diff(original, revised, mode="word")]

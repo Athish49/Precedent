@@ -49,6 +49,7 @@ from app.db.models.playbook import PlaybookRule, RulePosition
 from app.db.models.redline import Redline
 from app.db.repositories import exception_repo, playbook_repo
 from app.services.approvals import resolver
+from app.services.export.clause_label import label_for_clause
 from app.services.redline import zone_clearance
 
 _NEEDS_APPROVAL_ZONES = ("yellow", "red")
@@ -83,19 +84,6 @@ class _Need:
     clause_key: uuid.UUID | None
     pre_approved: bool
     exported_text: str
-
-
-def _label_for_clause(clause: Clause | None, fallback_id: uuid.UUID) -> str:
-    if clause is not None:
-        if clause.section_number and clause.title:
-            return f"{clause.section_number} {clause.title}"
-        if clause.title:
-            return clause.title
-        if clause.section_number:
-            return clause.section_number
-    # Never "Redline {uuid}" here -- this reaches the 409 body and the
-    # exported appendix alike; neither should ever surface an internal id.
-    return "Unidentified clause"
 
 
 async def _resolve_rule_and_position(
@@ -358,7 +346,7 @@ async def run_export_gate(
             # approver ever sees for it in the 409 body.
             label = f"New clause: {insertion_rationale['family']}"
         else:
-            label = _label_for_clause(clause, redline.id)
+            label = label_for_clause(clause)
 
         primary_flag: Flag | None = None
         if redline.flag_id is not None:

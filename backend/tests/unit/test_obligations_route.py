@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.obligations import _get_session
+from app.api.deps import _get_session
 from app.db.models.obligation import Alert, Obligation
 from app.main import app
 from app.services.obligations.monitor import MonitorResult

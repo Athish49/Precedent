@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.redline_projection import _get_session, _project, _residual_map
+from app.api.deps import _get_session
+from app.api.routes.redline_projection import _project, _residual_map
 from app.main import app
 
 _CONTRACT_ID = uuid.uuid4()

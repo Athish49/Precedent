@@ -300,9 +300,8 @@ def _normalise_families(
 
     The canonical input is one list per clause family (``service.analyze``
     builds it from every rule in ``resolved.rules``). A bare ``ResolvedRule``
-    value (the old ``routing.rules_by_clause_type`` one-rule-per-family
-    shape) is still accepted and treated as a one-rule family, so older
-    callers and fixtures keep working.
+    value (the old one-rule-per-family shape) is still accepted and treated
+    as a one-rule family, so older callers and fixtures keep working.
     """
     families: dict[str, list[ResolvedRule]] = {}
     for clause_type, value in resolved_rules.items():
@@ -317,9 +316,9 @@ def group_rules_by_clause_type(rules: Iterable[ResolvedRule]) -> dict[str, list[
     """Group *every* resolved rule by ``clause_type`` (one list per family),
     preserving input order (``resolved.rules`` is rule_key-sorted).
 
-    Unlike ``routing.rules_by_clause_type``, nothing is collapsed: a family
-    with several rule_keys keeps all of them, which is what both checks in
-    this module need (task 4.3).
+    Unlike the old one-rule-per-clause-type collapse, nothing is collapsed:
+    a family with several rule_keys keeps all of them, which is what both
+    checks in this module need (task 4.3).
     """
     families: dict[str, list[ResolvedRule]] = {}
     for rule in rules:

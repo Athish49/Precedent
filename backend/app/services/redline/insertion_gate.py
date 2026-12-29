@@ -3,11 +3,9 @@ decide whether a red ``missing`` flag may ever become an auto-inserted
 clause -- and the one explicit edge case (a near-empty heading) that is
 routed to ``append`` instead.
 
-This module is deliberately standalone, like task 5.9's ``anchors.py``:
-nothing calls it from a production path yet. Task 9.7 (not this task)
-builds the actual insertion/append text and wires a call to
-``evaluate_insertion_gate`` into ``generate.py``, gated by the (currently
-empty) ``Settings.redline_insertion_families`` allowlist.
+Wired into ``generate.py``, which calls ``evaluate_insertion_gate`` gated
+by ``Settings.redline_insertion_families``; task 9.7's ``insertion.py``
+builds the actual insertion/append text for an ``"insert"`` decision.
 
 Plan §R5, "N6 gate (deterministic)" -- quoted in full, this module's only
 authority for what the five conditions are:

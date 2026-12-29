@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.core.llm import gateway
+from app.db.models.clause import Clause
 from app.db.repositories import analysis_repo, contract_repo, redline_repo
 
 _PROMPTS_DIR = Path(__file__).parent.parent.parent / "core" / "llm" / "prompts"
@@ -76,19 +77,32 @@ async def summarize_redlines(
     if contract is None:
         raise AppError(404, "contract_not_found", f"Contract {contract_id} not found.")
 
-    redlines = await redline_repo.get_redlines_for_contract(session, contract_id)
-    if not redlines:
+    redline_pairs = await redline_repo.get_redlines_with_clause_for_contract(session, contract_id)
+    if not redline_pairs:
         return RedlineSummaryResult(
             summary="No redlines generated for this contract.", clause_type=""
         )
 
+    # ``Redline`` carries no readable clause-type string of its own (only
+    # `clause_id`/`clause_key`) -- the real value lives on the joined
+    # `Clause.clause_type`. An insertion redline has `clause_id IS NULL`, so
+    # its paired clause is `None`. This value is used both in the per-redline
+    # LLM-prompt header below and as `RedlineSummaryResult.clause_type`
+    # (the first redline's type, surfaced through the API). Unlike
+    # `clause_label.label_for_clause` (built for a human-facing export
+    # label like "5.2 Indemnification"), this is a clause-type/category
+    # token, so "unspecified" fits better than that helper's "Unidentified
+    # clause" fallback.
+    def _clause_type(clause: Clause | None) -> str:
+        return clause.clause_type if clause is not None else "unspecified"
+
     redline_blocks = "\n".join(
-        f"### Redline {i + 1} — {r.clause_type} ({r.status})\n"
+        f"### Redline {i + 1} — {_clause_type(clause)} ({r.status})\n"
         f"Position: {r.position}\n"
         f"Replacement: {r.replacement_text}\n"
         f"Explanation: {r.explanation}\n"
         f"Counterparty comment: {r.counterparty_comment}\n"
-        for i, r in enumerate(redlines)
+        for i, (r, clause) in enumerate(redline_pairs)
     )
 
     user_content = (
@@ -104,4 +118,4 @@ async def summarize_redlines(
     text = gateway.call_text(
         "summarize_redlines", messages, cache_prefix=_SUMMARIZE_REDLINES_SYSTEM
     )
-    return RedlineSummaryResult(summary=text, clause_type=redlines[0].clause_type)
+    return RedlineSummaryResult(summary=text, clause_type=_clause_type(redline_pairs[0][1]))

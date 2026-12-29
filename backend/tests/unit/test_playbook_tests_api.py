@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.playbook_tests import _get_session as _pt_get_session
+from app.api.deps import _get_session as _pt_get_session
 from app.core.llm.schemas.analysis import ExtractedPositionOut, RuleExtractionOut
 from app.db.models.playbook import PlaybookRule, PlaybookVersion, RulePosition, RuleTestCase
 from app.main import app

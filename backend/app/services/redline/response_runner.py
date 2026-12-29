@@ -40,12 +40,10 @@ What this does, for one (parent_version -> new_version) pair:
    /exception_repo.py``, which belong to other tasks).
 
 Finding "the same open exception" (``_suspended_exception_for_redline``
-below) duplicates the dedup-key computation in
-``operations._suspend_exception_for_acceptance`` rather than importing it:
-that function is module-private (leading underscore) in a file this task
-does not own, so the formula is reproduced here instead of imported. It
-must stay byte-for-byte the same key derivation (flag's own ``rule_key``
-preferred over the redline's resolved rule, ``flag.red_line_id``, then
+below) computes the same dedup key ``operations._suspend_exception_for_acceptance``
+does, via the one shared implementation (``exception_dedup.dedup_key_for_redline``).
+It must stay the same key derivation (flag's own ``rule_key`` preferred
+over the redline's resolved rule, ``flag.red_line_id``, then
 ``resolver.dedup_key``) or this step would silently never find the row
 task 6.3 suspended.
 
@@ -89,7 +87,8 @@ from app.db.models.nms import DecisionEvent
 from app.db.models.playbook import PlaybookRule, RulePosition
 from app.db.models.redline import Redline
 from app.db.repositories import exception_repo, nms_repo
-from app.services.approvals import resolver, workflow
+from app.services.approvals import workflow
+from app.services.redline import exception_dedup
 from app.services.redline.response_detection import classify
 
 logger = logging.getLogger(__name__)
@@ -221,28 +220,16 @@ async def _suspended_exception_for_redline(
 ) -> PlaybookException | None:
     """The open ``playbook_exception`` task 6.3 suspended for this redline's
     acceptance, if any -- same dedup-key derivation as
-    ``operations._suspend_exception_for_acceptance`` (duplicated, see this
-    module's docstring). Returns ``None`` when there is no open row for the
-    key, or the row exists but isn't currently suspended.
+    ``operations._suspend_exception_for_acceptance``
+    (``exception_dedup.dedup_key_for_redline``, shared by both). Returns
+    ``None`` when there is no open row for the key, or the row exists but
+    isn't currently suspended.
     """
     flag: Flag | None = None
     if redline.flag_id is not None:
         flag = await session.get(Flag, redline.flag_id)
 
-    rule_key = None
-    if flag is not None and flag.rule_key:
-        rule_key = flag.rule_key
-    elif resolved_rule_key:
-        rule_key = resolved_rule_key
-
-    red_line_id = flag.red_line_id if flag is not None else None
-    key = resolver.dedup_key(
-        exception_id=uuid.uuid4(),
-        rule_key=rule_key,
-        red_line_id=red_line_id,
-        flag_id=redline.flag_id,
-        clause_key=redline.clause_key,
-    )
+    key = exception_dedup.dedup_key_for_redline(redline, flag, resolved_rule_key)
     existing = await exception_repo.get_open_exception_by_dedup_key(
         session, redline.contract_id, key
     )

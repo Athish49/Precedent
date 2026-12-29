@@ -87,7 +87,7 @@ redline's text forward, verbatim, to future contract versions.
 What write mode writes
 -----------------------
 ``replacement_text``, ``tracked_changes`` (recomputed with the exact same
-``app.core.diff.differ.diff(..., mode="word")`` call
+``app.core.diff.differ.changes_to_json`` call
 ``operations._changes_to_json`` uses), and ``alternatives`` (each entry's
 ``text`` replaced, every other key -- ``label``, ``position_id``, ``rung``
 -- preserved exactly) are always the three fields this script writes as
@@ -222,7 +222,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import get_settings
-from app.core.diff.differ import diff
+from app.core.diff.differ import changes_to_json
 from app.core.namespace import NamespaceError, assert_namespace, begin_read_only
 from app.db.base import get_session_factory, init_db
 from app.db.models.analysis import Flag
@@ -250,13 +250,7 @@ class MigrationMismatchError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
-def _changes_to_json(original: str, revised: str) -> list[dict]:
-    """Identical to ``operations._changes_to_json`` -- same diff machinery,
-    duplicated (not imported) so this script never depends on another
-    module's private helper."""
-    import dataclasses  # noqa: PLC0415
-
-    return [dataclasses.asdict(c) for c in diff(original, revised, mode="word")]
+_changes_to_json = changes_to_json
 
 
 def reconstruct_original_text(tracked_changes: Any) -> str | None:

@@ -71,7 +71,7 @@ _CONTRACT_TYPE_DEFAULT_PARTY_ROLE: dict[str, str] = {
 
 # Surfaced by service.py as an `assumptions` entry (R4 fix item 3) whenever
 # Document Processing's own `own_org_not_found` ingest warning fired --
-# the own party couldn't be matched at all, so whatever `derive_party_role`
+# the own party couldn't be matched at all, so whatever `derive_party_role_detail`
 # decided above was derived (or defaulted to `mutual`) without that signal.
 OWN_ORG_NOT_FOUND_ASSUMPTION = (
     "Document Processing could not identify the own party for this contract; "
@@ -153,13 +153,3 @@ async def derive_party_role_detail(
         True,
         "neither party's role_label nor the contract_type resolved a side",
     )
-
-
-async def derive_party_role(session: AsyncSession, contract: Contract) -> tuple[str, bool]:
-    """``(party_role, guessed)`` for resolving S6 rules -- the original,
-    narrower signature kept for ``review_pipeline.py`` and
-    ``redlines.py``'s existing call sites. See ``derive_party_role_detail``
-    for the basis string ``service.py``'s ``assumptions`` entry uses.
-    """
-    party_role, guessed, _basis = await derive_party_role_detail(session, contract)
-    return party_role, guessed

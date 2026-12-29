@@ -344,7 +344,6 @@ async def test_runtime_view_queries_are_schema_qualified() -> None:
     import uuid
 
     await nms_repo.get_counterparty_pattern(session, uuid.uuid4(), "indemnification")
-    await nms_repo.get_patterns_for_counterparty(session, uuid.uuid4())
     await analytics.get_intelligence(session)
     await analytics.get_portfolio_risk(session)
     await analytics.get_contract_value(session)
@@ -352,8 +351,8 @@ async def test_runtime_view_queries_are_schema_qualified() -> None:
     await analytics.get_renewals(session)
 
     statements = [str(call.args[0]) for call in session.execute.call_args_list]
-    assert len(statements) == 7
-    for sql, view in zip(statements, [_VIEW_NAMES[0]] * 2 + list(_VIEW_NAMES[1:]), strict=True):
+    assert len(statements) == 6
+    for sql, view in zip(statements, list(_VIEW_NAMES), strict=True):
         assert f"FROM {DB_SCHEMA}.{view}" in sql, sql
         assert not _unqualified_pattern().search(sql), sql
 

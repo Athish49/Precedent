@@ -16,16 +16,14 @@ auth layer behind them (task 8.3's workflow module docstring; plan §R3's
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import SessionDep
 from app.api.errors import AppError
-from app.db.base import get_session_factory
 from app.db.models.exception import PlaybookException
 from app.db.repositories import authority_repo, exception_repo
 from app.schemas.exception import (
@@ -35,18 +33,10 @@ from app.schemas.exception import (
     RejectExceptionRequest,
     WithdrawExceptionRequest,
 )
-from app.services.approvals import workflow
+from app.services.approvals import required_info, workflow
 
 router = APIRouter(tags=["exceptions"])
 
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 # Plan §R3 "Effects of a decision": surfaced on a rejected row's DTO, with
 # no automatic revert of anything else.
@@ -60,15 +50,7 @@ async def _role_key_for(session: AsyncSession, role_id: uuid.UUID | None) -> str
     return role.key if role is not None else None
 
 
-def _required_info_list(info: list | dict | None) -> list[str]:
-    """Same normalisation as ``workflow._required_info_items`` (a dict's
-    keys read the same as a list) -- duplicated here as a pure display
-    coercion, not a reimplementation of any transition logic."""
-    if isinstance(info, dict):
-        return list(info.keys())
-    if isinstance(info, list):
-        return list(info)
-    return []
+_required_info_list = required_info.required_info_list
 
 
 def _build_dto(row: PlaybookException, role_key: str | None, now: datetime) -> ExceptionDTO:

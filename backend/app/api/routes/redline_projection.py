@@ -38,29 +38,17 @@ assessed zone, not a redline-informed one.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import SessionDep
 from app.api.errors import AppError
-from app.db.base import get_session_factory
 from app.db.repositories import analysis_repo, contract_repo, redline_repo
 from app.services.contract_analysis import scoring
 
 router = APIRouter(tags=["redlines"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 class ProjectedFlag(BaseModel):

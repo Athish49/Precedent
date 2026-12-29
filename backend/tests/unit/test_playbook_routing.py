@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.playbooks import _get_session
+from app.api.deps import _get_session
 from app.db.models.playbook import Playbook
 from app.main import app
 from app.schemas.playbook import ResolvedRule
@@ -32,7 +32,6 @@ from app.services.playbook.routing import (
     offerable_positions,
     resolve,
     resolve_pinned,
-    rules_by_clause_type,
 )
 
 _ROUTING_MODULE = "app.services.playbook.routing"
@@ -839,39 +838,6 @@ async def test_resolve_output_order_independent_of_input_order() -> None:
 
 
 # ---------------------------------------------------------------------------
-# rules_by_clause_type()
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_rules_by_clause_type_collapses_to_one_per_clause_type() -> None:
-    base = _make_playbook("halcyon-baseline", layer="base", practice_area="baseline", precedence=10)
-    fixture = _RepoFixture([base])
-    fixture.add_rules(
-        base,
-        [
-            _make_rule("limitation_of_liability.cap_amount", clause_type="limitation_of_liability"),
-            _make_rule(
-                "limitation_of_liability.cap_carve_outs", clause_type="limitation_of_liability"
-            ),
-            _make_rule("payment.payment_terms", clause_type="payment"),
-        ],
-        "1.0",
-    )
-
-    with fixture:
-        result = await resolve(object(), "whatever", "vendor", "own", {})
-
-    by_clause_type = rules_by_clause_type(result)
-    assert set(by_clause_type.keys()) == {"limitation_of_liability", "payment"}
-    # Deterministic: the first rule_key alphabetically for the clause type.
-    assert (
-        by_clause_type["limitation_of_liability"].rule_key
-        == "limitation_of_liability.cap_amount"
-    )
-
-
-# ---------------------------------------------------------------------------
 # API-level /playbooks/resolve
 # ---------------------------------------------------------------------------
 
@@ -1142,18 +1108,18 @@ async def test_resolve_carries_positions_and_red_lines_from_children() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_rule_for_flag_prefers_rule_key_over_clause_type() -> None:
+def test_rule_for_flag_looks_up_by_rule_key_only() -> None:
     from app.services.playbook.routing import rule_for_flag
 
     a = SimpleNamespace(rule_key="lol.a", clause_type="lol")
     b = SimpleNamespace(rule_key="lol.b", clause_type="lol")
     by_key = {"lol.a": a, "lol.b": b}
-    by_type = {"lol": a}
-    assert rule_for_flag("lol.b", "lol", by_key, by_type) is b
-    assert rule_for_flag(None, "lol", by_key, by_type) is a
-    assert rule_for_flag("", "lol", by_key, by_type) is a
+    assert rule_for_flag("lol.b", by_key) is b
+    # No rule_key at all: no clause-type guess, just None.
+    assert rule_for_flag(None, by_key) is None
+    assert rule_for_flag("", by_key) is None
     # A rule_key that is not in the resolved set must NOT guess by clause type.
-    assert rule_for_flag("lol.missing", "lol", by_key, by_type) is None
+    assert rule_for_flag("lol.missing", by_key) is None
 
 
 def test_rules_by_rule_key_indexes_every_rule() -> None:

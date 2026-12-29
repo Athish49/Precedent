@@ -742,7 +742,7 @@ async def test_blocker_never_leaks_internal_fields():
     (`Blocker`'s docstring: "never rule_key, zone, approver identity, or
     rationale text"). Uses real sentinel values carried on a real Flag/
     Redline through the actual (non-mocked) `run_export_gate` /
-    `_label_for_clause` path -- not a synthetic Blocker construction --
+    `label_for_clause` path -- not a synthetic Blocker construction --
     so this proves the real code never plumbs them through, not just that
     the dataclass has no field for them."""
     sentinel_rule_key = "SENTINEL_RULE_KEY_internal_only_ZZZQQQ"

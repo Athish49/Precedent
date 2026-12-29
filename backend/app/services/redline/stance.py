@@ -14,6 +14,7 @@ from collections.abc import Callable
 
 from app.db.repositories.nms_repo import CounterpartyPattern
 from app.schemas.analysis import FlagDTO
+from app.services.contract_analysis.models import SEVERITY_RANK
 
 # Severity sets per stance mode.
 _STANCE_SEVERITIES: dict[str, frozenset[str]] = {
@@ -21,8 +22,6 @@ _STANCE_SEVERITIES: dict[str, frozenset[str]] = {
     "balanced": frozenset({"medium", "high"}),
     "firm": frozenset({"low", "medium", "high"}),
 }
-
-_SEVERITY_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
 
 # Injected at the end of every non-empty NMS context string.
 _STANCE_GUIDANCE: dict[str, str] = {
@@ -89,7 +88,7 @@ def queue_clauses(
         elif rank is not None:
             if rank(flag) > rank(existing):  # type: ignore[operator]
                 best[cid] = flag
-        elif _SEVERITY_RANK.get(flag.severity, 0) > _SEVERITY_RANK.get(existing.severity, 0):
+        elif SEVERITY_RANK.get(flag.severity, 0) > SEVERITY_RANK.get(existing.severity, 0):
             best[cid] = flag
 
     seen: set[uuid.UUID] = set()

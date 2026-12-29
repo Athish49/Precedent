@@ -7,9 +7,7 @@ A clause family usually carries several rule_keys (e.g.
 ``limitation_of_liability`` → ``cap_amount``, ``cap_carve_outs``,
 ``consequential_damages_exclusion``, ``data_breach_super_cap``), unlike the
 one-rule-per-clause-type shape the resolution engine used before task 4.2's
-rewrite. ``routing.rules_by_clause_type`` deliberately keeps that lossy
-one-rule shape for callers not yet rewritten (4.3's layer1, 4.6's redlines);
-this module is layer2_content's rewritten caller.
+rewrite; this module is layer2_content's rewritten caller.
 
 Clauses whose type has no rule are retained with rules=[] so Layer 2 can
 still inspect ungoverned language on counterparty-paper contracts.

@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.repositories import nms_repo
 from app.schemas.analysis import FlagDTO
 from app.schemas.playbook import ResolvedRule
+from app.services.contract_analysis.models import SEVERITY_RANK
 
 # flag_type values that are never eligible for redline generation, with the
 # skip reason recorded verbatim (plan §0 item 10: record a reason rather
@@ -51,12 +52,6 @@ _CATEGORY_RANK: dict[str, int] = {
     "non_negotiable": 4,
     "block_red_line": 5,
 }
-
-# Severity only breaks a tie within the same category — two flags on one
-# clause in the same category (e.g. both "yellow") still prefer the more
-# severe one, matching stance.py's pre-C2 severity-only behaviour for that
-# case.
-_SEVERITY_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
 
 
 def classify(
@@ -192,6 +187,6 @@ def primary_rank(flag: FlagDTO) -> tuple[int, int, str]:
     """
     return (
         _CATEGORY_RANK[_category(flag)],
-        _SEVERITY_RANK.get(flag.severity, 0),
+        SEVERITY_RANK.get(flag.severity, 0),
         str(flag.id),
     )

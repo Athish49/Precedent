@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.drafting import _get_session
+from app.api.deps import _get_session
 from app.main import app
 from app.services.drafting.service import DraftResult
 

@@ -81,17 +81,6 @@ class TestS3Prefix:
             Bucket=_BUCKET, Key="precedent/contracts/x/y.pdf"
         )
 
-    def test_presign_signs_prefixed_key(
-        self, backend: S3StorageBackend, s3_client: MagicMock
-    ) -> None:
-        s3_client.generate_presigned_url.return_value = "https://signed.example/url"
-        assert backend.presign("contracts/x/y.pdf", expires_in=120) == "https://signed.example/url"
-        s3_client.generate_presigned_url.assert_called_once_with(
-            "get_object",
-            Params={"Bucket": _BUCKET, "Key": "precedent/contracts/x/y.pdf"},
-            ExpiresIn=120,
-        )
-
     def test_prefix_follows_project_namespace(
         self, monkeypatch: pytest.MonkeyPatch, s3_client: MagicMock
     ) -> None:
@@ -168,14 +157,6 @@ class TestS3KeyValidation:
         with pytest.raises(ValueError):
             backend.get(key)
         s3_client.get_object.assert_not_called()
-
-    @pytest.mark.parametrize("key", _BAD_KEYS)
-    def test_presign_rejects_unsafe_key(
-        self, backend: S3StorageBackend, s3_client: MagicMock, key: str
-    ) -> None:
-        with pytest.raises(ValueError):
-            backend.presign(key)
-        s3_client.generate_presigned_url.assert_not_called()
 
     def test_dots_inside_a_filename_are_allowed(self) -> None:
         key = "contracts/x/report..final.v2.pdf"
@@ -292,10 +273,6 @@ class TestInMemoryStorage:
         with pytest.raises(KeyError):
             InMemoryStorage().get("does/not/exist.bin")
 
-    def test_presign_returns_a_url_for_the_key(self) -> None:
-        url = InMemoryStorage().presign("contracts/x/y.pdf", expires_in=60)
-        assert "contracts/x/y.pdf" in url
-
     @pytest.mark.parametrize("key", _BAD_KEYS)
     def test_rejects_the_same_keys_as_the_real_backend(self, key: str) -> None:
         double = InMemoryStorage()
@@ -303,8 +280,6 @@ class TestInMemoryStorage:
             double.put(key, b"data")
         with pytest.raises(ValueError):
             double.get(key)
-        with pytest.raises(ValueError):
-            double.presign(key)
 
     def test_instances_are_isolated(self) -> None:
         first, second = InMemoryStorage(), InMemoryStorage()

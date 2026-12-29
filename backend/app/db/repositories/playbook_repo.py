@@ -99,25 +99,6 @@ async def list_playbooks(session: AsyncSession) -> list[Playbook]:
     return list(result.scalars().all())
 
 
-async def list_playbooks_by_areas(
-    session: AsyncSession,
-    practice_areas: list[str],
-) -> list[Playbook]:
-    """Return playbooks whose practice_area is in *practice_areas*.
-
-    Ordered by precedence DESC, then practice_area ASC for deterministic
-    tie-breaking when two playbooks share the same precedence value.
-    """
-    if not practice_areas:
-        return []
-    result = await session.execute(
-        select(Playbook)
-        .where(Playbook.practice_area.in_(practice_areas))
-        .order_by(Playbook.precedence.desc(), Playbook.practice_area.asc())
-    )
-    return list(result.scalars().all())
-
-
 async def update_playbook(
     session: AsyncSession,
     playbook_id: uuid.UUID,
@@ -222,24 +203,6 @@ async def delete_rule(session: AsyncSession, rule_id: uuid.UUID) -> bool:
     return cursor.rowcount > 0
 
 
-async def get_rules_by_clause_type(
-    session: AsyncSession,
-    playbook_id: uuid.UUID,
-    clause_type: str,
-) -> list[PlaybookRule]:
-    """Fetch rules for a playbook filtered by clause_type.
-
-    Used by S2 (scoring stage) to retrieve matching rules per clause.
-    """
-    result = await session.execute(
-        select(PlaybookRule).where(
-            PlaybookRule.playbook_id == playbook_id,
-            PlaybookRule.clause_type == clause_type,
-        )
-    )
-    return list(result.scalars().all())
-
-
 # ---------------------------------------------------------------------------
 # Playbook version operations: create, copy, publish, get-current
 # (playbook_plan.md section 3.3; task 1.4 item 1)
@@ -283,21 +246,6 @@ async def list_versions(session: AsyncSession, playbook_id: uuid.UUID) -> list[P
         select(PlaybookVersion).where(PlaybookVersion.playbook_id == playbook_id)
     )
     return list(result.scalars().all())
-
-
-async def get_current_version(
-    session: AsyncSession, playbook_id: uuid.UUID
-) -> PlaybookVersion | None:
-    """Return the playbook's current (published, in-force) version, or None.
-
-    Follows ``playbook.current_version_id`` rather than guessing from
-    ``status``, since that column is the single source of truth for which
-    version is in force (``playbook_plan.md`` section 3.2).
-    """
-    pb = await get_playbook(session, playbook_id)
-    if pb is None or pb.current_version_id is None:
-        return None
-    return await get_version(session, pb.current_version_id)
 
 
 async def copy_version(
@@ -518,18 +466,6 @@ async def create_change_log_entry(
     session.add(entry)
     await session.flush()
     return entry
-
-
-async def list_change_log(
-    session: AsyncSession, playbook_version_id: uuid.UUID
-) -> list[PlaybookChangeLog]:
-    """Return all change-log rows for a version."""
-    result = await session.execute(
-        select(PlaybookChangeLog).where(
-            PlaybookChangeLog.playbook_version_id == playbook_version_id
-        )
-    )
-    return list(result.scalars().all())
 
 
 # ---------------------------------------------------------------------------

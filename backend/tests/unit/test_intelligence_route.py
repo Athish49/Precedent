@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.intelligence import _get_session
+from app.api.deps import _get_session
 from app.main import app
 from app.services.intelligence.easy_prompt import EasyPromptResult
 from app.services.intelligence.navigation import ClauseRef, NavigationIndex

@@ -284,21 +284,6 @@ async def test_delete_rule_not_found() -> None:
     assert result is False
 
 
-@pytest.mark.asyncio
-async def test_get_rules_by_clause_type() -> None:
-    playbook_id = uuid.uuid4()
-    rule = MagicMock(spec=PlaybookRule)
-    rule.clause_type = "indemnification"
-
-    session = _make_session()
-    session.execute.return_value = _scalars_all_result([rule])
-
-    result = await playbook_repo.get_rules_by_clause_type(session, playbook_id, "indemnification")
-
-    assert result == [rule]
-    session.execute.assert_called_once()
-
-
 # ---------------------------------------------------------------------------
 # Playbook version: create, get, list, get-current, copy, publish (task 1.4)
 # ---------------------------------------------------------------------------
@@ -360,49 +345,6 @@ async def test_list_versions() -> None:
     result = await playbook_repo.list_versions(session, playbook_id)
 
     assert result == [v1, v2]
-
-
-@pytest.mark.asyncio
-async def test_get_current_version_returns_version() -> None:
-    playbook_id = uuid.uuid4()
-    version_id = uuid.uuid4()
-    pb = MagicMock(spec=Playbook)
-    pb.id = playbook_id
-    pb.current_version_id = version_id
-    version = MagicMock(spec=PlaybookVersion)
-    version.id = version_id
-
-    session = _make_session()
-    session.execute.side_effect = [_scalar_result(pb), _scalar_result(version)]
-
-    result = await playbook_repo.get_current_version(session, playbook_id)
-
-    assert result is version
-    assert session.execute.call_count == 2
-
-
-@pytest.mark.asyncio
-async def test_get_current_version_none_when_playbook_missing() -> None:
-    session = _make_session()
-    session.execute.return_value = _scalar_result(None)
-
-    result = await playbook_repo.get_current_version(session, uuid.uuid4())
-
-    assert result is None
-
-
-@pytest.mark.asyncio
-async def test_get_current_version_none_when_no_current_version_set() -> None:
-    pb = MagicMock(spec=Playbook)
-    pb.current_version_id = None
-
-    session = _make_session()
-    session.execute.return_value = _scalar_result(pb)
-
-    result = await playbook_repo.get_current_version(session, uuid.uuid4())
-
-    assert result is None
-    session.execute.assert_called_once()
 
 
 @pytest.mark.asyncio

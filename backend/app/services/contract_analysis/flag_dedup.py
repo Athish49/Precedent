@@ -44,10 +44,9 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from app.services.contract_analysis.models import VALID_ZONES
+from app.services.contract_analysis.models import SEVERITY_RANK, VALID_ZONES
 
 _ZONE_RANK = {zone: rank for rank, zone in enumerate(VALID_ZONES)}
-_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2}
 
 
 def dedup_key(flag: Any) -> str:
@@ -84,7 +83,7 @@ def _rank(flag: Any) -> tuple[int, int]:
     """
     return (
         _ZONE_RANK.get(getattr(flag, "zone", None), -1),
-        _SEVERITY_RANK.get(getattr(flag, "severity", None), -1),
+        SEVERITY_RANK.get(getattr(flag, "severity", None), -1),
     )
 
 

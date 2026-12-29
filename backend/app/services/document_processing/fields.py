@@ -17,7 +17,6 @@ class FieldDef:
     description: str   # question text for Extract — must say "leave null if not stated"
     enum: tuple[str, ...] | None = None   # allowed values when kind == "enum"
     projection: str | None = None          # contract_metadata column name, or None
-    derived_from: tuple[str, ...] | None = None  # field keys this is derived from
 
 
 # ---------------------------------------------------------------------------

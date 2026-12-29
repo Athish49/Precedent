@@ -22,8 +22,6 @@ from app.db.repositories.nms_repo import (
     create_decision_event,
     get_closed_events_for_contract,
     get_counterparty_pattern,
-    get_events_for_contract,
-    get_patterns_for_counterparty,
     get_reviewer_pattern,
 )
 
@@ -103,38 +101,6 @@ async def test_create_decision_event_null_final_text() -> None:
     event = _event(final_text=None)
     result = await create_decision_event(session, event)
     assert result.final_text is None
-
-
-# ---------------------------------------------------------------------------
-# get_events_for_contract
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_get_events_for_contract_returns_list() -> None:
-    contract_id = uuid.uuid4()
-    event1 = _event(contract_id=contract_id)
-    event2 = _event(contract_id=contract_id, clause_type="termination")
-
-    session = AsyncMock()
-    mock_result = MagicMock()
-    mock_result.scalars.return_value.all.return_value = [event1, event2]
-    session.execute = AsyncMock(return_value=mock_result)
-
-    events = await get_events_for_contract(session, contract_id)
-    assert len(events) == 2
-
-
-@pytest.mark.asyncio
-async def test_get_events_for_contract_returns_empty_when_none() -> None:
-    contract_id = uuid.uuid4()
-    session = AsyncMock()
-    mock_result = MagicMock()
-    mock_result.scalars.return_value.all.return_value = []
-    session.execute = AsyncMock(return_value=mock_result)
-
-    events = await get_events_for_contract(session, contract_id)
-    assert events == []
 
 
 # ---------------------------------------------------------------------------
@@ -276,48 +242,6 @@ async def test_get_counterparty_pattern_queries_view_with_correct_params() -> No
 # ---------------------------------------------------------------------------
 # get_patterns_for_counterparty
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_get_patterns_for_counterparty_returns_all_clause_types() -> None:
-    counterparty_id = uuid.uuid4()
-    session = AsyncMock()
-    rows = [
-        SimpleNamespace(
-            counterparty_id=str(counterparty_id),
-            clause_type="indemnification",
-            decided_count=5,
-            accept_rate=0.8,
-            last_closed_text="Mutual indemnification.",
-        ),
-        SimpleNamespace(
-            counterparty_id=str(counterparty_id),
-            clause_type="termination",
-            decided_count=1,
-            accept_rate=0.2,
-            last_closed_text=None,
-        ),
-    ]
-    mock_result = MagicMock()
-    mock_result.all.return_value = rows
-    session.execute = AsyncMock(return_value=mock_result)
-
-    patterns = await get_patterns_for_counterparty(session, counterparty_id)
-    assert len(patterns) == 2
-    clause_types = {p.clause_type for p in patterns}
-    assert "indemnification" in clause_types
-    assert "termination" in clause_types
-
-
-@pytest.mark.asyncio
-async def test_get_patterns_for_counterparty_returns_empty_when_none() -> None:
-    session = AsyncMock()
-    mock_result = MagicMock()
-    mock_result.all.return_value = []
-    session.execute = AsyncMock(return_value=mock_result)
-
-    patterns = await get_patterns_for_counterparty(session, uuid.uuid4())
-    assert patterns == []
 
 
 # ---------------------------------------------------------------------------

@@ -75,12 +75,30 @@ class Playbook(Base):
     jurisdiction: Mapped[str] = mapped_column(
         Text, nullable=False, default="global", server_default="global"
     )
+    # Write-only (dead-code audit, 2026-12): the seed loader
+    # (``seed/playbooks/load.py:_load_playbook_headers``) sets this from
+    # ``PlaybookHeader.business_unit``, but no shipped playbook YAML under
+    # ``seed/playbooks/data`` actually sets that field, and nothing in
+    # ``app/`` reads this column back. Left as-is (no migration touched) —
+    # flag for cleanup consideration if it stays unused.
     business_unit: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Write-only from the API/runtime side, but deliberately populated:
+    # the seed loader sets this from ``PlaybookHeader.owner_role`` for every
+    # shipped playbook (``seed/playbooks/data/**/playbook.yaml``), so this is
+    # curated governance metadata, not abandoned scaffolding. Nothing in
+    # ``app/`` reads it back yet (no "who owns this playbook" surface exists).
     owner_role_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("approver_role.id", name="fk_playbook_owner_role"),
         nullable=True,
     )
+    # Write-only from the API/runtime side, but deliberately populated: the
+    # seed loader's second pass (``_load_playbook_headers``) sets this from
+    # ``PlaybookHeader.parent`` for most shipped playbooks (e.g. the
+    # ``saas_msa_vendor`` / ``dpa_processor`` overlays naming
+    # ``halcyon-baseline``), so this is curated playbook-hierarchy metadata.
+    # Nothing in ``app/services/playbook`` (routing/resolution) reads it back
+    # yet — inheritance between a playbook and its parent is not implemented.
     parent_playbook_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("playbook.id", name="fk_playbook_parent"),
@@ -101,6 +119,18 @@ class Playbook(Base):
         ForeignKey("playbook_version.id", name="fk_playbook_current_version", use_alter=True),
         nullable=True,
     )
+    # Write-only, with a real structural analog that was never finished:
+    # ``review_cadence_days`` is a required field in ``PlaybookHeader`` and is
+    # set by every shipped playbook YAML, but nothing reads it back. The
+    # obligations monitor (``app/services/obligations/monitor.py:run_monitor``
+    # / ``_check_renewals``) sweeps for contracts whose own date field falls
+    # due within a window and fires an alert; no playbook-review equivalent
+    # sweeping ``next_review_at`` exists. ``next_review_at`` itself is never
+    # set by any shipped playbook (always null in practice) and nothing
+    # derives it from ``review_cadence_days`` either. This looks like a
+    # feature (scheduled playbook-review reminders) that was scaffolded at
+    # the column level but never built; building the sweep is new feature
+    # work, out of scope here. Do not delete these columns.
     review_cadence_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     next_review_at: Mapped[date | None] = mapped_column(Date, nullable=True)
 

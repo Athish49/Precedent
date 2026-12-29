@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import Annotated
+from fastapi import APIRouter, Query
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.db.base import get_session_factory
+from app.api.deps import SessionDep
 from app.schemas.analytics import (
     ContractIntelligenceRow,
     ContractValueRow,
@@ -17,15 +13,6 @@ from app.schemas.analytics import (
 from app.services.analytics import service as analytics_service
 
 router = APIRouter(tags=["analytics"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 @router.get("/analytics/intelligence", response_model=list[ContractIntelligenceRow])

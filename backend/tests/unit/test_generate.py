@@ -1971,7 +1971,7 @@ def test_render_span_widened_to_cover_anchored_secondary_quotes() -> None:
     """Editing both the primary quote and a secondary quote elsewhere in
     the clause must not be misread as interference, now that the render
     span is widened to cover every anchored secondary issue too."""
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     clause_text = "Vendor shall indemnify Customer for breach. Vendor liability is uncapped."
     primary_flag = FlagDTO(
@@ -2007,7 +2007,7 @@ def test_render_span_widened_to_cover_anchored_secondary_quotes() -> None:
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _, render_result, _warnings = _generate_and_render(
+        _, render_result, _warnings, *_ = _generate_render_and_open(
             clause_text,
             primary_flag,
             None,
@@ -2029,7 +2029,7 @@ def test_render_not_widened_without_secondary_flags_still_flags_out_of_span_edit
     the same out-of-span edit to the "indemnify" sentence IS interference
     -- proving the widening in the first test is actually doing something,
     not just a render.render change that always returns False."""
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     clause_text = "Vendor shall indemnify Customer for breach. Vendor liability is uncapped."
     primary_flag = FlagDTO(
@@ -2052,7 +2052,7 @@ def test_render_not_widened_without_secondary_flags_still_flags_out_of_span_edit
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _, render_result, _warnings = _generate_and_render(
+        _, render_result, _warnings, *_ = _generate_render_and_open(
             clause_text, primary_flag, None, "ctx", "balanced", [], None, None, None, 0
         )
 
@@ -2067,7 +2067,7 @@ def test_render_span_not_widened_by_secondary_with_unresolvable_quote() -> None:
     non-interference check *open* (render.render's own `unanchored`
     branch), which is the opposite of the fail-safe direction. The
     out-of-span "indemnify"->"defend" edit must still be caught."""
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     clause_text = "Vendor shall indemnify Customer for breach. Vendor liability is uncapped."
     primary_flag = FlagDTO(
@@ -2104,7 +2104,7 @@ def test_render_span_not_widened_by_secondary_with_unresolvable_quote() -> None:
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _, render_result, _warnings = _generate_and_render(
+        _, render_result, _warnings, *_ = _generate_render_and_open(
             clause_text,
             primary_flag,
             None,
@@ -2130,7 +2130,7 @@ def test_full_rewrite_replacement_does_not_trigger_interference() -> None:
     clause changed and the flag's own quote is narrow. Exercised against
     the real (unmocked) render module, like the secondary-widening tests
     above."""
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     clause_text = "Vendor shall indemnify Customer for breach. Vendor liability is uncapped."
     primary_flag = FlagDTO(
@@ -2159,7 +2159,7 @@ def test_full_rewrite_replacement_does_not_trigger_interference() -> None:
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _, render_result, _warnings = _generate_and_render(
+        _, render_result, _warnings, *_ = _generate_render_and_open(
             clause_text, primary_flag, None, "ctx", "balanced", [], None, None, None, 0
         )
 
@@ -3934,7 +3934,7 @@ _HEADING_CLAUSE_TEXT = (
 
 
 def test_headless_primary_replacement_restores_heading() -> None:
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     flag = _make_flag(uuid.uuid4(), uuid.uuid4())
     redline_out = _make_redline_out()
@@ -3943,7 +3943,7 @@ def test_headless_primary_replacement_restores_heading() -> None:
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        result_out, _render_result, _warnings = _generate_and_render(
+        result_out, _render_result, _warnings, *_ = _generate_render_and_open(
             _HEADING_CLAUSE_TEXT,
             flag,
             None,
@@ -3963,7 +3963,7 @@ def test_headless_primary_replacement_restores_heading() -> None:
 
 def test_headless_alternative_restores_heading() -> None:
     from app.core.llm.schemas.redline import AlternativeProposal
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     flag = _make_flag(uuid.uuid4(), uuid.uuid4())
     redline_out = _make_redline_out()
@@ -3979,7 +3979,7 @@ def test_headless_alternative_restores_heading() -> None:
     ]
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        result_out, _render_result, _warnings = _generate_and_render(
+        result_out, _render_result, _warnings, *_ = _generate_render_and_open(
             _HEADING_CLAUSE_TEXT,
             flag,
             None,
@@ -4003,7 +4003,7 @@ def test_warnings_carry_only_the_active_text_heading_code_not_every_alternative(
     active `replacement_text`'s own code is raised here (see
     `generate.py`'s own inline comment for why)."""
     from app.core.llm.schemas.redline import AlternativeProposal
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     flag = _make_flag(uuid.uuid4(), uuid.uuid4())
     redline_out = _make_redline_out()
@@ -4019,7 +4019,7 @@ def test_warnings_carry_only_the_active_text_heading_code_not_every_alternative(
     ]
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _result_out, _render_result, warnings = _generate_and_render(
+        _result_out, _render_result, warnings, *_ = _generate_render_and_open(
             _HEADING_CLAUSE_TEXT,
             flag,
             None,
@@ -4103,7 +4103,7 @@ _SUBCLAUSE_CLAUSE_TEXT = (
 
 
 def test_primary_replacement_missing_subclause_marker_warns() -> None:
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     flag = _make_flag(uuid.uuid4(), uuid.uuid4())
     redline_out = _make_redline_out()
@@ -4114,7 +4114,7 @@ def test_primary_replacement_missing_subclause_marker_warns() -> None:
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _result_out, _render_result, warnings = _generate_and_render(
+        _result_out, _render_result, warnings, *_ = _generate_render_and_open(
             _SUBCLAUSE_CLAUSE_TEXT,
             flag,
             None,
@@ -4133,7 +4133,7 @@ def test_primary_replacement_missing_subclause_marker_warns() -> None:
 
 
 def test_primary_replacement_keeping_all_markers_does_not_warn() -> None:
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     flag = _make_flag(uuid.uuid4(), uuid.uuid4())
     redline_out = _make_redline_out()
@@ -4146,7 +4146,7 @@ def test_primary_replacement_keeping_all_markers_does_not_warn() -> None:
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _result_out, _render_result, warnings = _generate_and_render(
+        _result_out, _render_result, warnings, *_ = _generate_render_and_open(
             _SUBCLAUSE_CLAUSE_TEXT,
             flag,
             None,
@@ -4172,7 +4172,7 @@ def test_alternative_missing_marker_is_silent_at_generation() -> None:
     proposal yet, and `operations._apply_rung_change` checks it again,
     correctly, the moment a toggle actually activates it."""
     from app.core.llm.schemas.redline import AlternativeProposal
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     flag = _make_flag(uuid.uuid4(), uuid.uuid4())
     redline_out = _make_redline_out()
@@ -4190,7 +4190,7 @@ def test_alternative_missing_marker_is_silent_at_generation() -> None:
     ]
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=redline_out):
-        _result_out, _render_result, warnings = _generate_and_render(
+        _result_out, _render_result, warnings, *_ = _generate_render_and_open(
             _SUBCLAUSE_CLAUSE_TEXT,
             flag,
             None,
@@ -4218,7 +4218,7 @@ def test_nested_target_replacement_preserving_trailing_separator_does_not_warn()
     them) splices back in cleanly -- the next sibling marker still
     starts its own line/paragraph, so no warning fires."""
     from app.core.llm.schemas.redline import RedlineOut
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     heading = "6. Confidentiality."
     body = "(a) A.\n\n(b) B."
@@ -4236,7 +4236,7 @@ def test_nested_target_replacement_preserving_trailing_separator_does_not_warn()
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=canned):
-        result_out, _render_result, warnings = _generate_and_render(
+        result_out, _render_result, warnings, *_ = _generate_render_and_open(
             clause_text,
             flag,
             None,
@@ -4270,7 +4270,7 @@ def test_nested_target_replacement_omitting_trailing_separator_is_restored() -> 
     covers an alternative with the same missing-separator shape, since
     alternatives are spliced through the exact same function."""
     from app.core.llm.schemas.redline import AlternativeProposal, RedlineOut
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     heading = "6. Confidentiality."
     body = "(a) A.\n\n(b) B."
@@ -4295,7 +4295,7 @@ def test_nested_target_replacement_omitting_trailing_separator_is_restored() -> 
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=canned):
-        result_out, _render_result, warnings = _generate_and_render(
+        result_out, _render_result, warnings, *_ = _generate_render_and_open(
             clause_text,
             flag,
             None,
@@ -4326,7 +4326,7 @@ def test_nested_target_replacement_dropping_own_marker_still_warns() -> None:
     missing` must still fire: this is the "marker genuinely deleted" case
     the fix must not silence."""
     from app.core.llm.schemas.redline import RedlineOut
-    from app.services.redline.generate import _generate_and_render
+    from app.services.redline.generate import _generate_render_and_open
 
     heading = "6. Confidentiality."
     body = "(a) A.\n\n(b) B."
@@ -4344,7 +4344,7 @@ def test_nested_target_replacement_dropping_own_marker_still_warns() -> None:
     )
 
     with patch(f"{_MODULE}.llm_call.generate_redline", return_value=canned):
-        result_out, _render_result, warnings = _generate_and_render(
+        result_out, _render_result, warnings, *_ = _generate_render_and_open(
             clause_text,
             flag,
             None,

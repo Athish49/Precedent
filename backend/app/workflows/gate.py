@@ -34,6 +34,7 @@ from app.db.repositories import (
     review_run_repo,
 )
 from app.schemas.analysis import FlagDTO
+from app.services.approvals import required_info
 from app.services.approvals.resolver import dedup_key, resolve_approver, resolve_for_flag
 from app.services.contract_analysis.scoring import max_zone_for_flags
 from app.workflows.review_pipeline import PipelineResult
@@ -74,17 +75,7 @@ def _quality_failure(pipeline: PipelineResult) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _required_info_list(info: dict | list | None) -> list[str]:
-    """Normalise ``Approver.required_info`` to the JSON-list shape
-    ``playbook_exception.required_info`` carries (migration 029) -- the
-    same normalisation ``operations._required_info_list``/
-    ``workflow._required_info_items`` apply, kept as its own small copy
-    here since none of those three modules owns the other two."""
-    if isinstance(info, dict):
-        return list(info.keys())
-    if isinstance(info, list):
-        return list(info)
-    return []
+_required_info_list = required_info.required_info_list
 
 
 async def _create_approval_requests(

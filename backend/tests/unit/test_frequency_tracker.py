@@ -16,7 +16,7 @@ MODULE = "app.services.drafting.frequency_tracker._fetch_clause_texts"
 
 @pytest.mark.asyncio
 async def test_scoped_hit():
-    """Scoped pass meets threshold → returns FrequencyResult(scoped=True)."""
+    """Scoped pass meets threshold → returns the scoped-pass result without a second fetch."""
     session = AsyncMock()
     ct_id = uuid.uuid4()
     scoped_texts = ["clause A", "clause A", "clause B"]
@@ -30,14 +30,14 @@ async def test_scoped_hit():
             counterparty_id=ct_id,
         )
 
-    assert result == FrequencyResult(text="clause A", frequency=2, scoped=True)
+    assert result == FrequencyResult(text="clause A", frequency=2)
     # unscoped should not have been called
     assert mock_fetch.call_count == 1
 
 
 @pytest.mark.asyncio
 async def test_scoped_miss_unscoped_hit():
-    """Scoped pass below threshold, unscoped meets threshold → scoped=False."""
+    """Scoped pass below threshold, unscoped meets threshold → falls back to the unscoped pass."""
     session = AsyncMock()
     scoped_texts = ["clause A"]  # count=1, below default min_frequency=2
     unscoped_texts = ["clause B", "clause B", "clause C"]
@@ -49,7 +49,7 @@ async def test_scoped_miss_unscoped_hit():
             contract_type="NDA",
         )
 
-    assert result == FrequencyResult(text="clause B", frequency=2, scoped=False)
+    assert result == FrequencyResult(text="clause B", frequency=2)
 
 
 @pytest.mark.asyncio
@@ -78,7 +78,7 @@ async def test_no_context_filters_skips_scoped():
     with patch(MODULE, side_effect=[unscoped_texts]) as mock_fetch:
         result = await most_common_clause(session, "governing_law")
 
-    assert result == FrequencyResult(text="clause X", frequency=2, scoped=False)
+    assert result == FrequencyResult(text="clause X", frequency=2)
     assert mock_fetch.call_count == 1
     # verify it was called with no filters
     call_kwargs = mock_fetch.call_args
@@ -110,7 +110,7 @@ async def test_min_frequency_one():
     with patch(MODULE, side_effect=[unscoped_texts]):
         result = await most_common_clause(session, "termination", min_frequency=1)
 
-    assert result == FrequencyResult(text="only once", frequency=1, scoped=False)
+    assert result == FrequencyResult(text="only once", frequency=1)
 
 
 # Pure unit tests for _pick_best (no async needed)

@@ -9,14 +9,12 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
-from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import SessionDep, _get_session
 from app.api.errors import AppError
-from app.db.base import get_session_factory
 from app.db.repositories import authority_repo, contract_repo, playbook_repo, taxonomy_repo
 from app.schemas.playbook import (
     AgreementTypeResponse,
@@ -46,16 +44,9 @@ from app.services.playbook.routing import resolve as resolve_playbooks
 
 router = APIRouter(tags=["playbooks"])
 
+
 # ── Session dependency ────────────────────────────────────────────────────────
 
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 # ── Playbook list + create ────────────────────────────────────────────────────
 

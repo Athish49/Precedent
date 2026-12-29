@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Query
 
+from app.api.deps import SessionDep
 from app.api.errors import AppError
-from app.db.base import get_session_factory
 from app.db.models.analysis import Flag
 from app.db.repositories import (
     analysis_repo,
@@ -31,15 +28,6 @@ from app.schemas.redline import (
 from app.services.redline import generate, operations
 
 router = APIRouter(tags=["redlines"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 @router.post("/redlines/{contract_id}", response_model=GenerateRedlinesResponse, status_code=200)

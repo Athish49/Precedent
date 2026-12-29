@@ -49,17 +49,10 @@ from typing import Any
 from app.services.contract_analysis import layer1_structural
 from app.services.contract_analysis import parameter_values as pv
 from app.services.redline import ladder, templates
+from app.services.redline.value_tokens import VALUE_TOKEN_RE as _VALUE_TOKEN_RE
+from app.services.redline.zone_rank import worse_zone as _worse
 
 _DETERMINISTIC_RED_LINE_TYPES = frozenset({"phrase", "regex"})
-_ZONE_RANK = {"green": 0, "yellow": 1, "red": 2}
-
-
-def _worse(a: str | None, b: str | None) -> str | None:
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return a if _ZONE_RANK.get(a, 0) >= _ZONE_RANK.get(b, 0) else b
 
 
 def red_line_requires_approval(red_line: Any | None, final_text: str) -> bool:
@@ -137,26 +130,18 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _CURLY_DOUBLE = {ord("“"): '"', ord("”"): '"'}
 _CURLY_SINGLE = {ord("‘"): "'", ord("’"): "'"}
 
-# Same shape as validators.py's private `_VALUE_RE` -- numbers/currency/
-# percent/durations, most-specific-first so e.g. "36 months" matches whole
-# rather than falling through to the bare-number branch. Duplicated rather
-# than imported (validators.py is not in this task's Owns list, and this is
-# a small, self-contained, pure regex).
-_VALUE_TOKEN_RE = re.compile(
-    r"[$€£]\s?\d[\d,]*(?:\.\d+)?%?"
-    r"|\d[\d,]*(?:\.\d+)?\s?%"
-    r"|\d[\d,]*(?:\.\d+)?\s*(?:day|days|month|months|year|years|week|weeks|hour|hours)\b"
-    r"|\b\d[\d,]*(?:\.\d+)?\b",
-    re.IGNORECASE,
-)
-
-
 def _normalize_value(value: str) -> str:
-    """Same normalisation as ``validators._normalize_value``: strip
-    thousands separators, collapse whitespace, casefold — so "$1,000" and
-    "$1000", or "36 Months" and "36 months", compare equal. Duplicated
-    rather than imported from ``validators.py`` (not in this task's Owns
-    list) — it is a small, self-contained, pure string helper.
+    """Strip thousands separators, collapse whitespace, casefold — so
+    "$1,000" and "$1000", or "36 Months" and "36 months", compare equal.
+
+    Also folds to NFKC and straightens curly quotes first, which
+    ``validators._normalize_value`` does not. That function's *needle* is
+    always a clean numeric/currency/duration token (never a curly quote
+    itself), but its *haystack* is arbitrary replacement/alternative text,
+    which can contain one -- it works out harmless there only because a
+    stray curly quote elsewhere in the haystack can't corrupt a numeric
+    substring match. Not a byte-for-byte duplicate despite the shared name
+    and purpose -- do not merge them without re-checking that.
     """
     text = unicodedata.normalize("NFKC", value)
     text = text.translate(_CURLY_DOUBLE).translate(_CURLY_SINGLE)

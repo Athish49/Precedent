@@ -65,6 +65,19 @@ def _build_contract_filters(
     return stmt
 
 
+async def _paginate_entities(session: AsyncSession, base, limit: int, offset: int) -> tuple[list, int]:
+    """Count + page a single-entity SELECT (shared by list/search queries)."""
+    count_stmt = select(func.count()).select_from(base.subquery())
+    count_result = await session.execute(count_stmt)
+    total = count_result.scalar_one()
+
+    list_stmt = base.limit(limit).offset(offset)
+    list_result = await session.execute(list_stmt)
+    items = list(list_result.scalars().all())
+
+    return items, total
+
+
 async def list_contracts(
     session: AsyncSession,
     *,
@@ -90,14 +103,7 @@ async def list_contracts(
         effective_date_to=effective_date_to,
     )
 
-    count_stmt = select(func.count()).select_from(base.subquery())
-    count_result = await session.execute(count_stmt)
-    total = count_result.scalar_one()
-
-    list_stmt = base.limit(limit).offset(offset)
-    list_result = await session.execute(list_stmt)
-    items = list(list_result.scalars().all())
-
+    items, total = await _paginate_entities(session, base, limit, offset)
     return items, total
 
 
@@ -145,12 +151,6 @@ async def list_contracts_enriched(
         effective_date_to=effective_date_to,
     )
 
-    count_stmt = select(func.count()).select_from(
-        select(Contract)
-        .outerjoin(ContractMetadata, Contract.id == ContractMetadata.contract_id)
-        .where(True)
-        .subquery()
-    )
     # Simple count on the base query
     count_base = (
         select(func.count())

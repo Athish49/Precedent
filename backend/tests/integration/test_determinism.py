@@ -17,63 +17,6 @@ def test_diff_determinism():
     assert all(c.op in ("equal", "insert", "delete") for c in result1)
 
 
-def test_aligner_determinism():
-    """Same clause lists → identical alignment on repeated calls."""
-    from app.core.diff.aligner import Clause, align
-
-    old_clauses = [
-        Clause(clause_id="c1", text="First clause text."),
-        Clause(clause_id="c2", text="Second clause text."),
-        Clause(clause_id="c3", text="Third clause text."),
-    ]
-    new_clauses = [
-        Clause(clause_id="c2", text="Second clause modified."),
-        Clause(clause_id="c3", text="Third clause text."),
-        Clause(clause_id="c4", text="New fourth clause."),
-    ]
-
-    result1 = align(old_clauses, new_clauses)
-    result2 = align(old_clauses, new_clauses)
-
-    assert result1 == result2
-
-    changes = {
-        (p.old.clause_id if p.old else p.new.clause_id): p.change
-        for p in result1
-    }
-    assert changes["c1"] == "deleted"
-    assert changes["c2"] == "modified"
-    assert changes["c3"] == "unchanged"
-    assert changes["c4"] == "inserted"
-
-
-def test_diff_aligner_roundtrip_determinism():
-    """Clause-aligned diff is deterministic across multiple runs."""
-    from app.core.diff.aligner import Clause, align
-    from app.core.diff.differ import diff
-
-    old_clauses = [
-        Clause(clause_id="ind", text="Party A shall indemnify Party B."),
-        Clause(clause_id="pay", text="Payment is due in 30 days."),
-    ]
-    new_clauses = [
-        Clause(clause_id="ind", text="Party A shall indemnify and hold harmless Party B."),
-        Clause(clause_id="pay", text="Payment is due in 30 days."),
-    ]
-
-    def run():
-        pairs = align(old_clauses, new_clauses)
-        results = []
-        for pair in pairs:
-            if pair.change == "modified":
-                changes = diff(pair.old.text, pair.new.text)
-                results.append((pair.old.clause_id, [c.op for c in changes]))
-        return results
-
-    r1, r2, r3 = run(), run(), run()
-    assert r1 == r2 == r3
-
-
 def test_analytics_portfolio_risk_determinism():
     """Same raw data dict → same PortfolioRiskResponse on repeated validation."""
     from app.schemas.analytics import PortfolioRiskResponse

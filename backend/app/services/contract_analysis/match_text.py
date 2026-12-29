@@ -141,10 +141,6 @@ class QuoteMatch:
     fuzzy: bool = False
 
 
-def _normalize_whitespace(s: str) -> str:
-    return re.sub(r"\s+", " ", s).strip()
-
-
 def find_quote(clause_text: str, quote: str) -> QuoteMatch | None:
     """Locate ``quote`` inside ``clause_text``, returning offsets into the
     *original* ``clause_text`` (never into a transformed view).

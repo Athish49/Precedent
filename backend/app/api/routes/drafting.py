@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from typing import Annotated
+from fastapi import APIRouter
 
-from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.db.base import get_session_factory
+from app.api.deps import SessionDep
 from app.schemas.drafting import (
     DraftClauseRequest,
     DraftDocumentRequest,
@@ -17,15 +13,6 @@ from app.schemas.drafting import (
 from app.services.drafting import service as drafting_service
 
 router = APIRouter(tags=["drafting"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 @router.post("/drafting/clause", response_model=DraftResponse, status_code=200)

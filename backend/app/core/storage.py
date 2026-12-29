@@ -73,19 +73,6 @@ class StorageBackend(abc.ABC):
             ValueError: if *key* is absolute or contains a ``..`` segment.
         """
 
-    @abc.abstractmethod
-    def presign(self, key: str, expires_in: int = 3600) -> str:
-        """Return a pre-signed URL granting temporary read access to *key*.
-
-        Args:
-            key: logical object key.
-            expires_in: URL validity in seconds (default 3600).
-
-        Raises:
-            ValueError: if *key* is absolute or contains a ``..`` segment.
-        """
-
-
 class S3StorageBackend(StorageBackend):
     """S3-compatible storage backend backed by boto3.
 
@@ -149,13 +136,6 @@ class S3StorageBackend(StorageBackend):
                 raise KeyError(key) from exc
             raise
         return response["Body"].read()  # type: ignore[no-any-return]
-
-    def presign(self, key: str, expires_in: int = 3600) -> str:
-        return self._client.generate_presigned_url(  # type: ignore[no-any-return]
-            "get_object",
-            Params={"Bucket": self._bucket, "Key": self._full_key(key)},
-            ExpiresIn=expires_in,
-        )
 
     def list_top_level(self) -> list[str]:
         """Return the names at the root of the bucket, without the prefix applied.

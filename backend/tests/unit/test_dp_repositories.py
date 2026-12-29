@@ -251,20 +251,6 @@ async def test_replace_extracted_coerces_date_values_to_iso_strings() -> None:
 
 
 @pytest.mark.asyncio
-async def test_set_user_value_coerces_date_values_to_iso_strings() -> None:
-    import datetime
-
-    session = _make_session()
-    session.execute.return_value = _scalar_result(None)
-
-    row = await field_repo.set_user_value(
-        session, uuid.uuid4(), uuid.uuid4(), "effective_date", datetime.date(2026, 1, 12)
-    )
-
-    assert row.value == "2026-01-12"
-
-
-@pytest.mark.asyncio
 async def test_replace_extracted_never_deletes_user_rows() -> None:
     session = _make_session()
     session.execute.return_value = MagicMock()
@@ -314,38 +300,6 @@ async def test_values_in_force_extract_wins_over_derived_when_no_user() -> None:
     result = await field_repo.values_in_force(session, uuid.uuid4())
 
     assert result["expiry_date"] is extract_row
-
-
-@pytest.mark.asyncio
-async def test_set_user_value_inserts_when_absent() -> None:
-    session = _make_session()
-    session.execute.return_value = _scalar_result(None)
-
-    row = await field_repo.set_user_value(
-        session, uuid.uuid4(), uuid.uuid4(), "governing_law", "New York"
-    )
-
-    session.add.assert_called_once()
-    assert row.source == "user"
-    assert row.value == "New York"
-    assert row.confidence is None
-
-
-@pytest.mark.asyncio
-async def test_set_user_value_updates_existing_user_row_in_place() -> None:
-    existing = MagicMock(spec=ContractField)
-    existing.source = "user"
-    session = _make_session()
-    session.execute.return_value = _scalar_result(existing)
-
-    row = await field_repo.set_user_value(
-        session, uuid.uuid4(), uuid.uuid4(), "governing_law", "Texas"
-    )
-
-    session.add.assert_not_called()
-    assert row is existing
-    assert existing.value == "Texas"
-    assert existing.confidence is None
 
 
 # ---------------------------------------------------------------------------

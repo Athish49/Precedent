@@ -532,30 +532,6 @@ def offerable_positions(
 
 
 # ---------------------------------------------------------------------------
-# Back-compat helper for clause-type-keyed callers that still haven't been
-# rewritten to use rule_key/issue-level matching directly (contract_analysis
-# Layer 1 already has; the redline-generation call sites use rule_for_flag
-# below, falling back to this only for flags with no rule_key at all):
-# converts the new per-rule_key list into the old per-clause_type dict shape.
-# ---------------------------------------------------------------------------
-
-
-def rules_by_clause_type(resolved: ResolveResponse) -> dict[str, ResolvedRule]:
-    """Collapse ``resolved.rules`` to one rule per ``clause_type``.
-
-    Several distinct ``rule_key``s can share a ``clause_type`` (a clause
-    family usually has several negotiated issues), so this necessarily loses
-    information the old identity-routed model never had to represent. The
-    first rule encountered for a clause_type wins; ``resolved.rules`` is
-    already in deterministic (rule_key-sorted) order, so this is stable
-    across calls with the same inputs.
-    """
-    out: dict[str, ResolvedRule] = {}
-    for rule in resolved.rules:
-        out.setdefault(rule.clause_type, rule)
-    return out
-
-
 def rules_by_rule_key(resolved: ResolveResponse) -> dict[str, ResolvedRule]:
     """Index ``resolved.rules`` by ``rule_key`` (unique after the merge)."""
     return {rule.rule_key: rule for rule in resolved.rules if rule.rule_key}
@@ -563,25 +539,19 @@ def rules_by_rule_key(resolved: ResolveResponse) -> dict[str, ResolvedRule]:
 
 def rule_for_flag(
     flag_rule_key: str | None,
-    clause_type: str,
     by_rule_key: dict[str, ResolvedRule],
-    by_clause_type: dict[str, ResolvedRule],
 ) -> ResolvedRule | None:
     """The resolved rule whose ladder a flag's redline should use.
 
     A flag that carries a ``rule_key`` was produced by that specific rule, so
     its ladder (positions / fallbacks / objections) and its decision-event
-    provenance must come from that rule — never from whichever rule in the
-    same clause family happens to sort first in ``rules_by_clause_type``.
-    If that rule_key is not in the resolved set (e.g. dropped by its
-    ``applies_when``), the result is ``None`` (free-form path) rather than a
-    clause-type guess, which would reintroduce the wrong-ladder bug.
-
-    Only flags with no ``rule_key`` at all — free-standing quality flags,
-    and global/playbook-scope red-line flags that are not tied to a single
-    rule — fall back to the legacy clause-type lookup, since there is no
-    more specific rule identity to go on.
+    provenance must come from that rule. If that rule_key is not in the
+    resolved set (e.g. dropped by its ``applies_when``), or the flag carries
+    no ``rule_key`` at all — free-standing quality flags, and
+    global/playbook-scope red-line flags that are not tied to a single rule
+    — the result is ``None`` (free-form path), never a clause-type guess,
+    which would reintroduce the wrong-ladder bug.
     """
     if flag_rule_key:
         return by_rule_key.get(flag_rule_key)
-    return by_clause_type.get(clause_type)
+    return None

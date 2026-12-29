@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.errors import AppError
-from app.api.routes.versions import _get_session
+from app.api.deps import _get_session
 from app.main import app
 from app.workflows.version_comparison import VersionDiffResult, compare_versions
 

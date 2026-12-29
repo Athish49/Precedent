@@ -11,7 +11,6 @@ import pytest
 
 from app.db.models.playbook import Playbook
 from app.services.contract_analysis.party_role import (
-    derive_party_role,
     derive_party_role_detail,
     own_org_not_found_assumption,
     party_role_assumption,
@@ -73,7 +72,7 @@ def _contract(party_role: str | None = None, contract_type: str | None = None) -
 @pytest.mark.asyncio
 async def test_derive_party_role_uses_explicit_value_when_set() -> None:
     session = _FakeSession(role_label="Supplier")
-    role, guessed = await derive_party_role(session, _contract(party_role="customer"))
+    role, guessed, _basis = await derive_party_role_detail(session, _contract(party_role="customer"))
     assert role == "customer"
     assert guessed is False
     assert session.executed == []
@@ -82,7 +81,7 @@ async def test_derive_party_role_uses_explicit_value_when_set() -> None:
 @pytest.mark.asyncio
 async def test_derive_party_role_from_supplier_label() -> None:
     session = _FakeSession(role_label="Supplier")
-    role, guessed = await derive_party_role(session, _contract())
+    role, guessed, _basis = await derive_party_role_detail(session, _contract())
     assert role == "vendor"
     assert guessed is True
 
@@ -90,7 +89,7 @@ async def test_derive_party_role_from_supplier_label() -> None:
 @pytest.mark.asyncio
 async def test_derive_party_role_from_client_label() -> None:
     session = _FakeSession(role_label="Client")
-    role, guessed = await derive_party_role(session, _contract())
+    role, guessed, _basis = await derive_party_role_detail(session, _contract())
     assert role == "customer"
     assert guessed is True
 
@@ -98,7 +97,7 @@ async def test_derive_party_role_from_client_label() -> None:
 @pytest.mark.asyncio
 async def test_derive_party_role_case_and_whitespace_insensitive() -> None:
     session = _FakeSession(role_label="  VENDOR  ")
-    role, guessed = await derive_party_role(session, _contract())
+    role, guessed, _basis = await derive_party_role_detail(session, _contract())
     assert role == "vendor"
     assert guessed is True
 
@@ -106,7 +105,7 @@ async def test_derive_party_role_case_and_whitespace_insensitive() -> None:
 @pytest.mark.asyncio
 async def test_derive_party_role_unknown_label_is_mutual() -> None:
     session = _FakeSession(role_label="Guarantor")
-    role, guessed = await derive_party_role(session, _contract())
+    role, guessed, _basis = await derive_party_role_detail(session, _contract())
     assert role == "mutual"
     assert guessed is True
 
@@ -114,7 +113,7 @@ async def test_derive_party_role_unknown_label_is_mutual() -> None:
 @pytest.mark.asyncio
 async def test_derive_party_role_no_own_party_row_is_mutual_not_vendor() -> None:
     session = _FakeSession(role_label=None)
-    role, guessed = await derive_party_role(session, _contract())
+    role, guessed, _basis = await derive_party_role_detail(session, _contract())
     assert role == "mutual"
     assert guessed is True
 
@@ -343,7 +342,7 @@ async def test_inferred_vendor_role_resolves_saas_msa_vendor_playbook() -> None:
     assert "saas_msa_vendor" in applicable_keys
     assert "saas_msa_customer" not in applicable_keys
 
-    # The old `mutual` result (what `derive_party_role` returned on all 12
+    # The old `mutual` result (what party-role derivation returned on all 12
     # seed contracts before this fix) would have dropped the agreement
     # playbook entirely -- demonstrating the regression this task fixes.
     mutual_applicable = _select_applicable_playbooks(

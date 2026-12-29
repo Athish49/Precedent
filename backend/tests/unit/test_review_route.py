@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api import deps as _deps_module
 from app.main import app
 from app.schemas.analysis import AnalysisResult, FlagDTO, RiskDTO
 
@@ -167,12 +168,12 @@ def test_run_review_returns_202_with_run_id() -> None:
     ):
         from app.api.routes import review as review_module
 
-        app.dependency_overrides[review_module._get_session] = _override_session(session)
+        app.dependency_overrides[_deps_module._get_session] = _override_session(session)
         try:
             client = TestClient(app, raise_server_exceptions=True)
             resp = client.post("/api/review/run", json={"contract_id": str(contract_id)})
         finally:
-            app.dependency_overrides.pop(review_module._get_session, None)
+            app.dependency_overrides.pop(_deps_module._get_session, None)
 
     assert resp.status_code == 202
     body = resp.json()
@@ -229,14 +230,13 @@ def test_get_review_run_returns_200_with_run_data() -> None:
             AsyncMock(return_value=analysis),
         ),
     ):
-        from app.api.routes import review as review_module
 
-        app.dependency_overrides[review_module._get_session] = _override_session(session)
+        app.dependency_overrides[_deps_module._get_session] = _override_session(session)
         try:
             client = TestClient(app, raise_server_exceptions=True)
             resp = client.get(f"/api/review/runs/{run_id}")
         finally:
-            app.dependency_overrides.pop(review_module._get_session, None)
+            app.dependency_overrides.pop(_deps_module._get_session, None)
 
     assert resp.status_code == 200
     body = resp.json()
@@ -285,14 +285,13 @@ def test_get_review_run_reports_stale_running_run_as_failed() -> None:
             AsyncMock(return_value=analysis),
         ),
     ):
-        from app.api.routes import review as review_module
 
-        app.dependency_overrides[review_module._get_session] = _override_session(session)
+        app.dependency_overrides[_deps_module._get_session] = _override_session(session)
         try:
             client = TestClient(app, raise_server_exceptions=True)
             resp = client.get(f"/api/review/runs/{run_id}")
         finally:
-            app.dependency_overrides.pop(review_module._get_session, None)
+            app.dependency_overrides.pop(_deps_module._get_session, None)
 
     assert resp.status_code == 200
     body = resp.json()
@@ -306,14 +305,13 @@ def test_get_review_run_returns_404_when_not_found() -> None:
     with (
         patch("app.api.routes.review.review_run_repo.get_review_run", AsyncMock(return_value=None)),
     ):
-        from app.api.routes import review as review_module
 
-        app.dependency_overrides[review_module._get_session] = _override_session(session)
+        app.dependency_overrides[_deps_module._get_session] = _override_session(session)
         try:
             client = TestClient(app, raise_server_exceptions=False)
             resp = client.get(f"/api/review/runs/{uuid.uuid4()}")
         finally:
-            app.dependency_overrides.pop(review_module._get_session, None)
+            app.dependency_overrides.pop(_deps_module._get_session, None)
 
     assert resp.status_code == 404
     assert resp.json()["error"]["code"] == "run_not_found"
@@ -346,12 +344,12 @@ def test_webhook_returns_202_with_upload_event_trigger() -> None:
     ):
         from app.api.routes import review as review_module
 
-        app.dependency_overrides[review_module._get_session] = _override_session(session)
+        app.dependency_overrides[_deps_module._get_session] = _override_session(session)
         try:
             client = TestClient(app, raise_server_exceptions=True)
             resp = client.post("/api/review/webhook", json={"contract_id": str(contract_id)})
         finally:
-            app.dependency_overrides.pop(review_module._get_session, None)
+            app.dependency_overrides.pop(_deps_module._get_session, None)
 
     assert resp.status_code == 202
     body = resp.json()
@@ -403,14 +401,13 @@ def test_get_review_run_passes_analysis_run_id_fallback_to_repo() -> None:
             AsyncMock(return_value=analysis),
         ),
     ):
-        from app.api.routes import review as review_module
 
-        app.dependency_overrides[review_module._get_session] = _override_session(session)
+        app.dependency_overrides[_deps_module._get_session] = _override_session(session)
         try:
             client = TestClient(app, raise_server_exceptions=True)
             resp = client.get(f"/api/review/runs/{run_id}")
         finally:
-            app.dependency_overrides.pop(review_module._get_session, None)
+            app.dependency_overrides.pop(_deps_module._get_session, None)
 
     assert resp.status_code == 200
     assert get_redlines_mock.call_args.args[1] == contract_id

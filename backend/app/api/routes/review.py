@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import SessionDep
 from app.api.errors import AppError
 from app.core.config import get_settings
 from app.db.base import get_session_factory
@@ -26,15 +25,6 @@ from app.services.contract_analysis import service as contract_analysis_service
 from app.workflows import review_runner
 
 router = APIRouter(tags=["review"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 async def _compute_approval_state(session: AsyncSession, run: ReviewRun) -> str:

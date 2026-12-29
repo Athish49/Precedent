@@ -79,6 +79,8 @@ from typing import Any
 
 from app.services.contract_analysis import evaluator, layer1_structural, parameter_values
 from app.services.redline import glossary
+from app.services.redline.value_tokens import VALUE_TOKEN_RE as _VALUE_RE
+from app.services.redline.zone_rank import ZONE_RANK as _ZONE_RANK
 
 # ---------------------------------------------------------------------------
 # Hard-fail codes
@@ -135,16 +137,6 @@ def _normalize_value(value: str) -> str:
 # ---------------------------------------------------------------------------
 # Numbers / currency / percent / durations
 # ---------------------------------------------------------------------------
-
-# Ordered most-specific-first so e.g. "36 months" is matched whole by the
-# duration branch rather than falling through to the bare-number branch.
-_VALUE_RE = re.compile(
-    r"[$€£]\s?\d[\d,]*(?:\.\d+)?%?"
-    r"|\d[\d,]*(?:\.\d+)?\s?%"
-    r"|\d[\d,]*(?:\.\d+)?\s*(?:day|days|month|months|year|years|week|weeks|hour|hours)\b"
-    r"|\b\d[\d,]*(?:\.\d+)?\b",
-    re.IGNORECASE,
-)
 
 # A number immediately preceded by one of these words is a cross-reference
 # (e.g. "Section 5.2", "Clause 3", "Exhibit 1"), not a contract value —
@@ -275,8 +267,6 @@ def _extract_section_references(text: str | None) -> set[tuple[str, str]]:
 # extracted value handled separately below via zone_for_parameter;
 # `semantic` needs a model judgement this deterministic pass can't make).
 _DETERMINISTIC_RED_LINE_TYPES = frozenset({"phrase", "regex"})
-
-_ZONE_RANK = {"green": 0, "yellow": 1, "red": 2}
 
 # A placeholder's inner text must be at least this long to be matched
 # against a parameter's key/label/field_key -- a single character (or two)

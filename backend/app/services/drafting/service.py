@@ -142,7 +142,7 @@ def _find_resolved_rule(
     Checked in that order, most specific first; ``resolved.rules`` is already
     sorted deterministically by ``rule_key`` (task 4.2), so the clause-type
     fallback — which can match several rules sharing a family — picks the
-    same one every time via ``routing.rules_by_clause_type``.
+    same one every time.
     """
     for rule in rules:
         if rule.rule_key == clause_type_or_issue:
@@ -188,12 +188,12 @@ async def _lookup_playbook_language(
     A missing ``party_role`` resolves as ``"mutual"``, not ``"vendor"``:
     unlike the review pipeline/redlines/contract analysis (which derive a
     real role from the contract's own-party ``role_label`` via
-    ``contract_analysis.party_role.derive_party_role`` — pending_fixes.md
+    ``contract_analysis.party_role.derive_party_role_detail`` — pending_fixes.md
     #7), this endpoint is called with a bare ``party_role`` string from the
     request body and has no ``contract_id``/``Contract`` row to derive
     from, so there is nothing to look up. ``"mutual"`` is the same
-    neutral-information default ``derive_party_role`` itself falls back to
-    when it has no signal, rather than silently assuming "vendor".
+    neutral-information default ``derive_party_role_detail`` itself falls
+    back to when it has no signal, rather than silently assuming "vendor".
     ``deal_context`` is passed through as the resolution context, so overlay
     playbooks and rules with an ``applies_when`` condition apply here exactly
     as they do in review (playbook_plan.md section 5.5).

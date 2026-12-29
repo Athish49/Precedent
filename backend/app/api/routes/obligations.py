@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import SessionDep
 from app.api.errors import AppError
-from app.db.base import get_session_factory
 from app.db.models.obligation import Alert
 from app.db.repositories import obligation_repo
 from app.schemas.obligations import (
@@ -25,15 +22,6 @@ from app.services.obligations import renewal as renewal_service
 from app.services.obligations import service as obligation_service
 
 router = APIRouter(tags=["obligations"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 # Literal routes MUST come before /{contract_id} to avoid UUID parsing conflicts

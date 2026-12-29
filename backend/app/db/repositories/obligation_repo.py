@@ -36,18 +36,6 @@ async def create_alert(session: AsyncSession, alert: Alert) -> Alert:
     return alert
 
 
-async def get_alerts_for_contract(
-    session: AsyncSession, contract_id: uuid.UUID
-) -> list[Alert]:
-    """Return all alerts for a contract, newest first."""
-    result = await session.execute(
-        select(Alert)
-        .where(Alert.contract_id == contract_id)
-        .order_by(Alert.fired_at.desc())
-    )
-    return list(result.scalars().all())
-
-
 async def get_all_alerts(
     session: AsyncSession,
     *,

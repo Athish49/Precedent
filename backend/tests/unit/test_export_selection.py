@@ -98,10 +98,9 @@ async def test_load_candidates_populates_heading_text_for_ordinary_clause():
     """Without this, `heading_text` could be defined on `RedlineCandidate`
     and used correctly by `_place_gap`, yet never actually be wired up at
     the one real call site that matters -- silently never firing in
-    production. `session.execute` is called three times in a row, in a
+    production. `session.execute` is called twice in a row, in a
     fixed order (`load_candidates`'s own module docstring/code): the
-    decided-redlines query, then the proposed-count query, then the
-    escalated-count query."""
+    decided-redlines query, then the proposed-count query."""
     clause_id = uuid.uuid4()
     clause = _obj(
         id=clause_id,
@@ -124,7 +123,7 @@ async def test_load_candidates_populates_heading_text_for_ordinary_clause():
     )
     session = AsyncMock()
     session.execute = AsyncMock(
-        side_effect=[_FakeResult([redline]), _FakeResult([]), _FakeResult([])]
+        side_effect=[_FakeResult([redline]), _FakeResult([])]
     )
     session.get = AsyncMock(return_value=clause)
 
@@ -158,7 +157,7 @@ async def test_load_candidates_heading_text_is_none_when_clause_has_none():
     )
     session = AsyncMock()
     session.execute = AsyncMock(
-        side_effect=[_FakeResult([redline]), _FakeResult([]), _FakeResult([])]
+        side_effect=[_FakeResult([redline]), _FakeResult([])]
     )
     session.get = AsyncMock(return_value=clause)
 

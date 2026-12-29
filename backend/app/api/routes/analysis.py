@@ -8,28 +8,16 @@ GET /analysis/{contract_id} to avoid FastAPI treating "flags" as a UUID segment
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Query
 
+from app.api.deps import SessionDep
 from app.api.errors import AppError
-from app.db.base import get_session_factory
 from app.schemas.analysis import AnalysisResult, FlagDTO
 from app.services.contract_analysis import service
 from app.services.contract_analysis.models import VALID_ZONES
 
 router = APIRouter(tags=["analysis"])
-
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 
 @router.post("/analysis/{contract_id}", response_model=AnalysisResult, status_code=200)

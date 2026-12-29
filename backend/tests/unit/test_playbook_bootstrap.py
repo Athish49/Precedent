@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.api.errors import AppError
-from app.api.routes.playbooks import _get_session
+from app.api.deps import _get_session
 from app.core.llm.schemas.playbook import PlaybookBootstrapOut
 from app.db.models.playbook import Playbook, PlaybookRule, PlaybookVersion
 from app.main import app

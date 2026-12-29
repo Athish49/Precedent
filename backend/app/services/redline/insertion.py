@@ -4,9 +4,9 @@ a red ``missing`` flag that passed task 9.6's five-condition gate
 (``app.services.redline.insertion_gate.evaluate_insertion_gate``).
 
 This module only builds; it never touches the database and never decides
-*whether* to insert -- that is entirely the gate's job (task 9.6, already
-done) and ``generate.py``'s allowlist check (task 9.7's own call-out, the
-only other piece of this task). ``build_insertion`` returns ``None``
+*whether* to insert -- that is entirely the gate's job (task 9.6) and
+``generate.py``'s allowlist check. ``generate.py`` calls
+``build_insertion`` once the gate returns ``"insert"``. It returns ``None``
 whenever it cannot find a safe anchor or has no real rung-0 text to work
 with, which the caller must treat as "do nothing" (ground rule 6: a false
 insert is worse than a missed one), never as "insert something empty".

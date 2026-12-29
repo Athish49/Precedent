@@ -218,14 +218,6 @@ def _child_width(tag: str, text: str | None) -> int:
     return _ATOMIC_WIDTH_ONE_DEFAULT
 
 
-def _run_width(r_element: etree._Element) -> int:
-    total = 0
-    for child in r_element:
-        if not isinstance(child.tag, str):
-            continue
-        total += _child_width(child.tag, child.text)
-    return total
-
 
 def _split_run_at(r_element: etree._Element, split_offset: int) -> etree._Element | None:
     """Splits `r_element` in place: content for offsets [0, split_offset)
@@ -697,6 +689,34 @@ def _validate_redline(
 # ---------------------------------------------------------------------------
 
 
+def _insert_ins_run(
+    p_element: etree._Element,
+    ppr: etree._Element | None,
+    rpr_source: etree._Element | None,
+    text: str,
+    id_counter: _IdCounter,
+    now: str,
+) -> None:
+    """Build a ``<w:ins>``-wrapped run carrying *text* (formatted from
+    *rpr_source*, when there is one) and insert it into *p_element*,
+    right after *ppr* -- or at the very start when there is no ``pPr`` at
+    all."""
+    insert_index = list(p_element).index(ppr) + 1 if ppr is not None else 0
+    new_r = etree.Element(f"{_W}r")
+    if rpr_source is not None:
+        new_r.append(copy.deepcopy(rpr_source))
+    t_el = etree.Element(f"{_W}t")
+    t_el.set(f"{_XML}space", "preserve")
+    t_el.text = text
+    new_r.append(t_el)
+    ins_el = etree.Element(f"{_W}ins")
+    ins_el.set(f"{_W}id", str(id_counter.next()))
+    ins_el.set(f"{_W}author", AUTHOR)
+    ins_el.set(f"{_W}date", now)
+    ins_el.append(new_r)
+    p_element.insert(insert_index, ins_el)
+
+
 def _apply_delete_or_replace(
     work: DocxDocument,
     bounds: list[tuple[int, int]],
@@ -749,20 +769,7 @@ def _apply_delete_or_replace(
             # its (now emptied) content.
             target_p = work.paragraphs[last].element
             ppr = target_p.find(f"{_W}pPr")
-            insert_index = list(target_p).index(ppr) + 1 if ppr is not None else 0
-            new_r = etree.Element(f"{_W}r")
-            if anchor_rpr is not None:
-                new_r.append(copy.deepcopy(anchor_rpr))
-            t_el = etree.Element(f"{_W}t")
-            t_el.set(f"{_XML}space", "preserve")
-            t_el.text = hunk.inserted_text
-            new_r.append(t_el)
-            ins_el = etree.Element(f"{_W}ins")
-            ins_el.set(f"{_W}id", str(id_counter.next()))
-            ins_el.set(f"{_W}author", AUTHOR)
-            ins_el.set(f"{_W}date", now)
-            ins_el.append(new_r)
-            target_p.insert(insert_index, ins_el)
+            _insert_ins_run(target_p, ppr, anchor_rpr, hunk.inserted_text, id_counter, now)
         else:
             if last_del_el is None:
                 raise AssertionError("replace hunk produced no deletion to anchor insertion to")
@@ -807,37 +814,13 @@ def _apply_delete_or_replace(
                     now=now,
                 )
             else:
-                ppr = anchor_ppr
-                insert_index = list(anchor_p_element).index(ppr) + 1 if ppr is not None else 0
-                new_r = etree.Element(f"{_W}r")
-                if anchor_rpr_for_runs is not None:
-                    new_r.append(copy.deepcopy(anchor_rpr_for_runs))
-                t_el = etree.Element(f"{_W}t")
-                t_el.set(f"{_XML}space", "preserve")
-                t_el.text = inline_text
-                new_r.append(t_el)
-                ins_el = etree.Element(f"{_W}ins")
-                ins_el.set(f"{_W}id", str(id_counter.next()))
-                ins_el.set(f"{_W}author", AUTHOR)
-                ins_el.set(f"{_W}date", now)
-                ins_el.append(new_r)
-                anchor_p_element.insert(insert_index, ins_el)
+                _insert_ins_run(
+                    anchor_p_element, anchor_ppr, anchor_rpr_for_runs, inline_text, id_counter, now
+                )
         else:
-            ppr = anchor_ppr
-            insert_index = list(anchor_p_element).index(ppr) + 1 if ppr is not None else 0
-            new_r = etree.Element(f"{_W}r")
-            if anchor_rpr_for_runs is not None:
-                new_r.append(copy.deepcopy(anchor_rpr_for_runs))
-            t_el = etree.Element(f"{_W}t")
-            t_el.set(f"{_XML}space", "preserve")
-            t_el.text = inline_text
-            new_r.append(t_el)
-            ins_el = etree.Element(f"{_W}ins")
-            ins_el.set(f"{_W}id", str(id_counter.next()))
-            ins_el.set(f"{_W}author", AUTHOR)
-            ins_el.set(f"{_W}date", now)
-            ins_el.append(new_r)
-            anchor_p_element.insert(insert_index, ins_el)
+            _insert_ins_run(
+                anchor_p_element, anchor_ppr, anchor_rpr_for_runs, inline_text, id_counter, now
+            )
 
     if inline_mode == "end":
         prev_element = anchor_p_element
@@ -1005,13 +988,7 @@ def _apply_pure_insertion(
 
 def _make_ins_paragraph(id_counter: _IdCounter, now: str, text: str) -> etree._Element:
     p = etree.Element(f"{_W}p")
-    ppr = etree.SubElement(p, f"{_W}pPr")
-    rpr = etree.SubElement(ppr, f"{_W}rPr")
-    mark = etree.Element(f"{_W}ins")
-    mark.set(f"{_W}id", str(id_counter.next()))
-    mark.set(f"{_W}author", AUTHOR)
-    mark.set(f"{_W}date", now)
-    rpr.insert(0, mark)
+    _stamp_paragraph_mark(p, f"{_W}ins", id_counter.next(), now)
 
     ins = etree.SubElement(p, f"{_W}ins")
     ins.set(f"{_W}id", str(id_counter.next()))

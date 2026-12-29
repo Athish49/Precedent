@@ -28,7 +28,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.diff.differ import diff
+from app.core.diff.differ import changes_to_json
 from app.core.llm import gateway
 from app.core.llm.schemas.redline import AlternativeProposal, RedlineOut
 from app.db.models.analysis import Flag
@@ -39,11 +39,12 @@ from app.db.models.redline import Redline
 from app.db.repositories import clause_repo, contract_repo, exception_repo, nms_repo, playbook_repo
 from app.schemas.analysis import FlagDTO
 from app.schemas.playbook import RulePositionResponse
-from app.services.approvals import resolver, workflow
+from app.services.approvals import required_info, resolver, workflow
 from app.services.approvals.resolver import Approver
 from app.services.playbook import routing
 from app.services.redline import (
     anchors,
+    exception_dedup,
     glossary,
     ladder,
     llm_call,
@@ -53,6 +54,7 @@ from app.services.redline import (
     targeting,
     validators,
     zone_clearance,
+    zone_rank,
 )
 
 _PROMPTS_DIR = Path(__file__).parent.parent.parent / "core" / "llm" / "prompts"
@@ -137,18 +139,7 @@ class RedlineNotProposedError(ValueError):
     """
 
 
-_ZONE_RANK = {"green": 0, "yellow": 1, "red": 2}
-
-
-def _worse_zone(a: str | None, b: str | None) -> str | None:
-    """The more severe of two zones, ``None`` meaning "no opinion" (the
-    other side wins outright). Same ordering as ``residual._worse``,
-    duplicated rather than imported -- that module's helper is private."""
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return a if _ZONE_RANK.get(a, 0) >= _ZONE_RANK.get(b, 0) else b
+_worse_zone = zone_rank.worse_zone
 
 
 def _require_proposed(redline: Redline) -> None:
@@ -158,9 +149,7 @@ def _require_proposed(redline: Redline) -> None:
         )
 
 
-def _changes_to_json(original: str, revised: str) -> list[dict]:
-    """Diff two strings and return a list of serialisable Change dicts."""
-    return [dataclasses.asdict(c) for c in diff(original, revised, mode="word")]
+_changes_to_json = changes_to_json
 
 
 async def _resolve_rule_with_children(
@@ -265,7 +254,7 @@ async def _reselect_objection_and_revalidate(
     if flag_dto is not None and clause_char_start is not None:
         # Task 5.10 / P2-A part 2 step 4: widen the allowed region to the
         # bounds of the sentence containing the flag's quote, exactly
-        # mirroring generate.py's `_generate_and_render` -- without this, a
+        # mirroring generate.py's `_generate_render_and_open` -- without this, a
         # refine/toggle edit that lands next to the quote but inside its
         # own sentence would set a stale `interference_detected` here that
         # never applied to the original generation.
@@ -1095,19 +1084,7 @@ async def _lookup_rule_and_position(
     return rule, position
 
 
-def _required_info_list(info: dict | list | None) -> list[str]:
-    """Normalise ``Approver.required_info`` to the JSON-list shape
-    ``playbook_exception.required_info`` carries (migration 029). The
-    resolver's hard-override/position/red-line paths return ``{}``; the
-    escalation matrix returns the escalation policy's own dict —
-    ``app.services.approvals.workflow._required_info_items`` reads either
-    shape back the same way, so a dict's keys are treated as the item list.
-    """
-    if isinstance(info, dict):
-        return list(info.keys())
-    if isinstance(info, list):
-        return list(info)
-    return []
+_required_info_list = required_info.required_info_list
 
 
 async def _create_exception_for_acceptance(
@@ -1564,20 +1541,8 @@ async def _suspend_exception_for_acceptance(
     if redline.flag_id is not None:
         flag = await session.get(Flag, redline.flag_id)
 
-    rule_key = None
-    if flag is not None and flag.rule_key:
-        rule_key = flag.rule_key
-    elif rule is not None and rule.rule_key:
-        rule_key = rule.rule_key
-
-    red_line_id = flag.red_line_id if flag is not None else None
-    clause_key = redline.clause_key
-    key = resolver.dedup_key(
-        exception_id=uuid.uuid4(),
-        rule_key=rule_key,
-        red_line_id=red_line_id,
-        flag_id=redline.flag_id,
-        clause_key=clause_key,
+    key = exception_dedup.dedup_key_for_redline(
+        redline, flag, rule.rule_key if rule is not None else None
     )
     existing = await exception_repo.get_open_exception_by_dedup_key(
         session, redline.contract_id, key
@@ -1726,7 +1691,7 @@ async def _resolve_secondary_flag(
     return max(
         candidates,
         key=lambda c: (
-            _ZONE_RANK.get(c.zone, -1),
+            zone_rank.ZONE_RANK.get(c.zone, -1),
             c.red_line_id is not None or bool(getattr(c, "non_negotiable", False)),
             str(c.position_id) == sec_position_id if sec_position_id else False,
         ),

@@ -2,11 +2,10 @@
 
 One ``call_structured`` per contract where the prompt fits the configured
 size budget (``settings.layer2_max_prompt_chars``); when it does not, clauses
-are split into multiple batches submitted together through
-``gateway.call_batch`` — the Anthropic Message Batches API, the same
-multi-item batching pattern ``services/playbook/bootstrap.py`` already uses
-for its per-clause-type LLM calls — rather than N sequential
-``call_structured`` calls.
+are split into multiple batches run concurrently via ``call_structured`` on a
+small bounded ``ThreadPoolExecutor`` (see ``_run_splits_concurrently``) rather
+than submitted together through the Anthropic Message Batches API
+(``gateway.call_batch``), whose 24h SLA is wrong for a live request.
 
 For each clause, the model receives every resolved playbook rule sharing its
 ``clause_type`` (its "family" — ``rule_matcher.match_clauses_to_rules``) with
@@ -307,6 +306,54 @@ def run_layer2(
 # ---------------------------------------------------------------------------
 
 
+def _run_analysis(
+    contract_id: uuid.UUID,
+    matches: list[ClauseRuleMatch],
+    context: dict[str, Any],
+    global_red_lines: list[RedLineResponse],
+    *,
+    system_prompt: str,
+    candidates: list[str] | None,
+    paper_origin: str,
+    layer1_red_line_hits: Layer1RedLineHits | None = None,
+    stats: _QuoteStats | None = None,
+    field_bindings: FieldBindings | None = None,
+) -> tuple[list[AnalysisFlag], list[RuleAssessment]]:
+    """Shared own-paper/counterparty analysis pipeline: call the LLM,
+    reconcile completeness, convert to flags/assessments, and append
+    not_assessed and global-red-line flags. ``_run_own`` and
+    ``_run_counterparty`` are thin wrappers supplying the varying system
+    prompt, inconsistency candidates and paper-origin label.
+    """
+    result, failed_matches = _call_llm(
+        system_prompt, matches, candidates, context, global_red_lines
+    )
+    result, not_assessed_flags, not_assessed_assessments = _reconcile_completeness(
+        contract_id,
+        system_prompt,
+        matches,
+        result,
+        failed_matches,
+        candidates,
+        context,
+        global_red_lines,
+    )
+    flags, assessments = _to_flags(
+        contract_id,
+        matches,
+        result,
+        paper_origin,
+        context,
+        layer1_red_line_hits,
+        stats,
+        field_bindings,
+    )
+    flags.extend(not_assessed_flags)
+    assessments.extend(not_assessed_assessments)
+    flags.extend(_global_red_line_flags(contract_id, matches, result, global_red_lines, stats))
+    return flags, assessments
+
+
 def _run_own(
     contract_id: uuid.UUID,
     matches: list[ClauseRuleMatch],
@@ -317,26 +364,18 @@ def _run_own(
     field_bindings: FieldBindings | None = None,
 ) -> tuple[list[AnalysisFlag], list[RuleAssessment]]:
     candidates = _find_inconsistency_candidates(matches)
-    result, failed_matches = _call_llm(
-        _SYSTEM_OWN, matches, candidates, context, global_red_lines
-    )
-    result, not_assessed_flags, not_assessed_assessments = _reconcile_completeness(
+    return _run_analysis(
         contract_id,
-        _SYSTEM_OWN,
         matches,
-        result,
-        failed_matches,
-        candidates,
         context,
         global_red_lines,
+        system_prompt=_SYSTEM_OWN,
+        candidates=candidates,
+        paper_origin="own",
+        layer1_red_line_hits=layer1_red_line_hits,
+        stats=stats,
+        field_bindings=field_bindings,
     )
-    flags, assessments = _to_flags(
-        contract_id, matches, result, "own", context, layer1_red_line_hits, stats, field_bindings
-    )
-    flags.extend(not_assessed_flags)
-    assessments.extend(not_assessed_assessments)
-    flags.extend(_global_red_line_flags(contract_id, matches, result, global_red_lines, stats))
-    return flags, assessments
 
 
 def _run_counterparty(
@@ -348,37 +387,18 @@ def _run_counterparty(
     stats: _QuoteStats | None = None,
     field_bindings: FieldBindings | None = None,
 ) -> tuple[list[AnalysisFlag], list[RuleAssessment]]:
-    result, failed_matches = _call_llm(
-        _SYSTEM_COUNTERPARTY,
-        matches,
-        candidates=None,
-        context=context,
-        global_red_lines=global_red_lines,
-    )
-    result, not_assessed_flags, not_assessed_assessments = _reconcile_completeness(
+    return _run_analysis(
         contract_id,
-        _SYSTEM_COUNTERPARTY,
         matches,
-        result,
-        failed_matches,
-        None,
         context,
         global_red_lines,
+        system_prompt=_SYSTEM_COUNTERPARTY,
+        candidates=None,
+        paper_origin="counterparty",
+        layer1_red_line_hits=layer1_red_line_hits,
+        stats=stats,
+        field_bindings=field_bindings,
     )
-    flags, assessments = _to_flags(
-        contract_id,
-        matches,
-        result,
-        "counterparty",
-        context,
-        layer1_red_line_hits,
-        stats,
-        field_bindings,
-    )
-    flags.extend(not_assessed_flags)
-    assessments.extend(not_assessed_assessments)
-    flags.extend(_global_red_line_flags(contract_id, matches, result, global_red_lines, stats))
-    return flags, assessments
 
 
 # ---------------------------------------------------------------------------
@@ -549,8 +569,9 @@ def _build_user_message(
 # ---------------------------------------------------------------------------
 # Batching (task 4.4 item 2): one call per contract where the prompt fits the
 # configured size limit; otherwise split by clause into multiple batches and
-# submit them together via gateway.call_batch, the same multi-item batching
-# pattern services/playbook/bootstrap.py uses.
+# run them concurrently via ``call_structured`` on a bounded ThreadPoolExecutor
+# (see ``_run_splits_concurrently``), not via the Anthropic Message Batches
+# API (``gateway.call_batch``).
 # ---------------------------------------------------------------------------
 
 

@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.diff.differ import Change, diff
 from app.db.models.clause import Clause
 from app.db.models.redline import Redline
+from app.services.export.clause_label import label_for_clause
 from app.services.export.docx_reader import Alignment, DocxDocument, _normalize_for_align
 from app.services.export.docx_writer import AppendixItem, Hunk, RedlineEdit
 from app.services.export.paragraph_diff import ParagraphOp, diff_paragraphs, split_paragraphs
@@ -95,7 +96,6 @@ class LoadResult:
     winners: list[Redline]
     skipped: list[dict]
     proposed_count: int
-    escalated_count: int
     # Cheap to derive accurately from the data this module already loads
     # would require every flag for the review run, which this module never
     # fetches (it is scoped to redlines, not flags) -- left at 0 per the
@@ -123,18 +123,6 @@ def _dedupe_key(r: Redline) -> tuple[str, str]:
         return ("clause", str(r.clause_key))
     return ("singleton", str(r.id))
 
-
-def _label_for_clause(clause: Clause | None, fallback_id: uuid.UUID) -> str:
-    if clause is not None:
-        if clause.section_number and clause.title:
-            return f"{clause.section_number} {clause.title}"
-        if clause.title:
-            return clause.title
-        if clause.section_number:
-            return clause.section_number
-    # Never leak an internal id -- this label can reach the 409 blocker
-    # body and the exported appendix alike.
-    return "Unidentified clause"
 
 
 def dedupe_redlines(redlines: list[Redline]) -> tuple[list[Redline], list[dict]]:
@@ -180,13 +168,6 @@ async def load_candidates(session: AsyncSession, contract_version_id: uuid.UUID)
         )
     )
     proposed_count = len(proposed_result.all())
-    escalated_result = await session.execute(
-        select(Redline.id).where(
-            Redline.contract_version_id == contract_version_id,
-            Redline.status == "escalated",
-        )
-    )
-    escalated_count = len(escalated_result.all())
 
     winners, skipped = dedupe_redlines(redlines)
 
@@ -209,7 +190,7 @@ async def load_candidates(session: AsyncSession, contract_version_id: uuid.UUID)
                 kept.append(
                     RedlineCandidate(
                         redline_id=r.id,
-                        label=_label_for_clause(None, r.id),
+                        label=label_for_clause(None),
                         status=r.status,
                         is_insertion=True,
                         proposed_text=r.replacement_text,
@@ -252,7 +233,7 @@ async def load_candidates(session: AsyncSession, contract_version_id: uuid.UUID)
             kept.append(
                 RedlineCandidate(
                     redline_id=r.id,
-                    label=_label_for_clause(None, r.id),
+                    label=label_for_clause(None),
                     status=r.status,
                     is_insertion=False,
                     proposed_text=r.replacement_text,
@@ -264,7 +245,7 @@ async def load_candidates(session: AsyncSession, contract_version_id: uuid.UUID)
         kept.append(
             RedlineCandidate(
                 redline_id=r.id,
-                label=_label_for_clause(clause, r.id),
+                label=label_for_clause(clause),
                 status=r.status,
                 is_insertion=False,
                 proposed_text=r.replacement_text,
@@ -282,7 +263,6 @@ async def load_candidates(session: AsyncSession, contract_version_id: uuid.UUID)
         winners=winners,
         skipped=skipped,
         proposed_count=proposed_count,
-        escalated_count=escalated_count,
     )
 
 

@@ -106,10 +106,6 @@ from app.services.approvals.resolver import GENERAL_COUNSEL_KEY, Approver
 # file belongs to a different task chain (2.4 -> 3.11 -> 9.6).
 DEFAULT_EXPIRY_MONTHS = 12
 
-# States from which no transition is possible (§R3: "rejected, expired and
-# withdrawn are terminal").
-TERMINAL_STATUSES = frozenset({"rejected", "expired", "withdrawn"})
-
 
 # ---------------------------------------------------------------------------
 # Small helpers

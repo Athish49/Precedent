@@ -23,6 +23,7 @@ def _make_session() -> AsyncMock:
 import pytest
 
 from app.api.errors import AppError
+from app.db.models.review_run import ReviewRun
 from app.schemas.analysis import AnalysisResult, FlagDTO, RiskDTO
 from app.schemas.redline import RedlineDTO
 from app.workflows.review_pipeline import PipelineResult, run_pipeline
@@ -64,6 +65,20 @@ def _make_contract(
     c.paper_origin = paper_origin
     c.context = context
     return c
+
+
+def _make_review_run(contract_id: uuid.UUID, run_id: uuid.UUID | None = None) -> ReviewRun:
+    """``run_pipeline`` now takes an existing, already-committed review_run
+    row (``review_runner.create_running_review_run`` creates it for real);
+    these tests build that row directly instead of patching
+    ``review_run_repo.create_review_run``, which ``run_pipeline`` no longer
+    calls."""
+    return ReviewRun(
+        id=run_id or uuid.uuid4(),
+        contract_id=contract_id,
+        trigger="manual",
+        status="running",
+    )
 
 
 CLAUSE_CHAR_START = 5000  # non-zero, whole-contract offset (task 2.1 / P1-A)
@@ -170,17 +185,9 @@ async def test_happy_path_returns_pipeline_result():
     redline_row = _make_redline_row(contract_id)
     redline_out = _make_redline_out()
     render_result = _make_render_result()
+    review_run = _make_review_run(contract_id)
 
     with (
-        patch(
-            f"{_MODULE}.review_run_repo.create_review_run",
-            new=AsyncMock(
-                side_effect=lambda session, run: (
-                    setattr(run, "id", run.id or uuid.uuid4()),
-                    run,
-                )[1]
-            ),
-        ),
         patch(
             f"{_MODULE}.analysis_repo.get_current_run",
             new=AsyncMock(return_value=MagicMock(id=_PIPELINE_RUN_ID, playbook_version_ids=[])),
@@ -212,7 +219,7 @@ async def test_happy_path_returns_pipeline_result():
             new=AsyncMock(return_value=(redline_row, MagicMock())),
         ),
     ):
-        result = await run_pipeline(session, contract_id, stance_mode="balanced")
+        result = await run_pipeline(session, review_run, contract_id, stance_mode="balanced")
 
     assert isinstance(result, PipelineResult)
     assert result.contract_id == contract_id
@@ -233,17 +240,9 @@ async def test_analyze_receives_review_run_id():
     analysis = AnalysisResult(flags=[], risk=None)
     analyze_mock = AsyncMock(return_value=analysis)
     created_run_id = uuid.uuid4()
+    review_run = _make_review_run(contract_id, run_id=created_run_id)
 
     with (
-        patch(
-            f"{_MODULE}.review_run_repo.create_review_run",
-            new=AsyncMock(
-                side_effect=lambda session, run: (
-                    setattr(run, "id", created_run_id),
-                    run,
-                )[1]
-            ),
-        ),
         patch(
             f"{_MODULE}.analysis_repo.get_current_run",
             new=AsyncMock(return_value=MagicMock(id=_PIPELINE_RUN_ID, playbook_version_ids=[])),
@@ -262,7 +261,7 @@ async def test_analyze_receives_review_run_id():
             new=AsyncMock(return_value=None),
         ),
     ):
-        result = await run_pipeline(session, contract_id)
+        result = await run_pipeline(session, review_run, contract_id)
 
     analyze_mock.assert_awaited_once_with(session, contract_id, review_run_id=created_run_id)
     assert result.review_run_id == created_run_id
@@ -273,10 +272,11 @@ async def test_contract_not_found_raises_app_error():
     """run_pipeline raises AppError(404) when contract is missing."""
     session = _make_session()
     contract_id = uuid.uuid4()
+    review_run = _make_review_run(contract_id)
 
     with patch(f"{_MODULE}.contract_repo.get_contract", new=AsyncMock(return_value=None)):
         with pytest.raises(AppError) as exc_info:
-            await run_pipeline(session, contract_id)
+            await run_pipeline(session, review_run, contract_id)
 
     assert exc_info.value.status_code == 404
     assert exc_info.value.code == "contract_not_found"
@@ -299,17 +299,9 @@ async def test_resolve_pinned_and_clauses_both_called_sequentially():
     resolve_mock = AsyncMock(return_value=_make_resolved())
     clauses_mock = AsyncMock(return_value=[])
     analysis = AnalysisResult(flags=[], risk=None)
+    review_run = _make_review_run(contract_id)
 
     with (
-        patch(
-            f"{_MODULE}.review_run_repo.create_review_run",
-            new=AsyncMock(
-                side_effect=lambda session, run: (
-                    setattr(run, "id", run.id or uuid.uuid4()),
-                    run,
-                )[1]
-            ),
-        ),
         patch(
             f"{_MODULE}.analysis_repo.get_current_run",
             new=AsyncMock(
@@ -326,7 +318,7 @@ async def test_resolve_pinned_and_clauses_both_called_sequentially():
             new=AsyncMock(return_value=analysis),
         ),
     ):
-        result = await run_pipeline(session, contract_id)
+        result = await run_pipeline(session, review_run, contract_id)
 
     resolve_mock.assert_called_once_with(session, pinned_ids, contract.context)
     clauses_mock.assert_called_once_with(session, contract_id, level="all")
@@ -365,17 +357,9 @@ async def test_empty_flags_produces_no_redlines_and_no_llm_call():
 
     analysis = AnalysisResult(flags=[], risk=None)
     llm_mock = MagicMock()
+    review_run = _make_review_run(contract_id)
 
     with (
-        patch(
-            f"{_MODULE}.review_run_repo.create_review_run",
-            new=AsyncMock(
-                side_effect=lambda session, run: (
-                    setattr(run, "id", run.id or uuid.uuid4()),
-                    run,
-                )[1]
-            ),
-        ),
         patch(
             f"{_MODULE}.analysis_repo.get_current_run",
             new=AsyncMock(return_value=MagicMock(id=_PIPELINE_RUN_ID, playbook_version_ids=[])),
@@ -398,7 +382,7 @@ async def test_empty_flags_produces_no_redlines_and_no_llm_call():
         ),
         patch(f"{_GEN_MODULE}.llm_call.generate_redline", new=llm_mock),
     ):
-        result = await run_pipeline(session, contract_id)
+        result = await run_pipeline(session, review_run, contract_id)
 
     assert result.redlines == []
     llm_mock.assert_not_called()
@@ -418,17 +402,9 @@ async def test_stance_filter_light_skips_low_severity_flags():
     analysis = AnalysisResult(flags=[low_flag], risk=None)
     clause = _make_clause(contract_id, clause_id)
     llm_mock = MagicMock()
+    review_run = _make_review_run(contract_id)
 
     with (
-        patch(
-            f"{_MODULE}.review_run_repo.create_review_run",
-            new=AsyncMock(
-                side_effect=lambda session, run: (
-                    setattr(run, "id", run.id or uuid.uuid4()),
-                    run,
-                )[1]
-            ),
-        ),
         patch(
             f"{_MODULE}.analysis_repo.get_current_run",
             new=AsyncMock(return_value=MagicMock(id=_PIPELINE_RUN_ID, playbook_version_ids=[])),
@@ -451,7 +427,7 @@ async def test_stance_filter_light_skips_low_severity_flags():
         ),
         patch(f"{_GEN_MODULE}.llm_call.generate_redline", new=llm_mock),
     ):
-        result = await run_pipeline(session, contract_id, stance_mode="light")
+        result = await run_pipeline(session, review_run, contract_id, stance_mode="light")
 
     assert result.redlines == []
     llm_mock.assert_not_called()
@@ -509,20 +485,11 @@ async def _run_with_rule(rule: SimpleNamespace | None) -> tuple[MagicMock, Async
         flags=[flag],
         risk=RiskDTO(score=7.5, max_clause_severity="high", weights_version="v1"),
     )
-    rules = {"indemnification": rule} if rule is not None else {}
     generate = MagicMock(return_value=_make_redline_out())
     persist_mock = AsyncMock(return_value=(_make_redline_row(contract_id), MagicMock()))
+    review_run = _make_review_run(contract_id)
 
     with (
-        patch(
-            f"{_MODULE}.review_run_repo.create_review_run",
-            new=AsyncMock(
-                side_effect=lambda session, run: (
-                    setattr(run, "id", run.id or uuid.uuid4()),
-                    run,
-                )[1]
-            ),
-        ),
         patch(
             f"{_MODULE}.analysis_repo.get_current_run",
             new=AsyncMock(return_value=MagicMock(id=_PIPELINE_RUN_ID, playbook_version_ids=[])),
@@ -532,7 +499,6 @@ async def _run_with_rule(rule: SimpleNamespace | None) -> tuple[MagicMock, Async
             f"{_GEN_MODULE}.routing.resolve_pinned",
             new=AsyncMock(return_value=_make_resolved(rules=[rule] if rule is not None else [])),
         ),
-        patch(f"{_GEN_MODULE}.routing.rules_by_clause_type", return_value=rules),
         patch(
             f"{_GEN_MODULE}.clause_repo.get_clauses_for_contract",
             new=AsyncMock(return_value=[_make_clause(contract_id, clause_id)]),
@@ -550,7 +516,7 @@ async def _run_with_rule(rule: SimpleNamespace | None) -> tuple[MagicMock, Async
         patch(f"{_GEN_MODULE}.render.render", return_value=_make_render_result()),
         patch(f"{_GEN_MODULE}.persist.persist_redline", new=persist_mock),
     ):
-        await run_pipeline(session, contract_id, stance_mode="balanced")
+        await run_pipeline(session, review_run, contract_id, stance_mode="balanced")
     return generate, persist_mock
 
 
@@ -629,17 +595,9 @@ async def _run_with_family(flag_rule_key: str | None) -> tuple[MagicMock, AsyncM
     resolved.pinned_version_ids = []
     generate = MagicMock(return_value=_make_redline_out())
     persist_mock = AsyncMock(return_value=(_make_redline_row(contract_id), MagicMock()))
+    review_run = _make_review_run(contract_id)
 
     with (
-        patch(
-            f"{_MODULE}.review_run_repo.create_review_run",
-            new=AsyncMock(
-                side_effect=lambda session, run: (
-                    setattr(run, "id", run.id or uuid.uuid4()),
-                    run,
-                )[1]
-            ),
-        ),
         patch(
             f"{_MODULE}.analysis_repo.get_current_run",
             new=AsyncMock(return_value=MagicMock(id=_PIPELINE_RUN_ID, playbook_version_ids=[])),
@@ -663,7 +621,7 @@ async def _run_with_family(flag_rule_key: str | None) -> tuple[MagicMock, AsyncM
         patch(f"{_GEN_MODULE}.render.render", return_value=_make_render_result()),
         patch(f"{_GEN_MODULE}.persist.persist_redline", new=persist_mock),
     ):
-        await run_pipeline(session, contract_id, stance_mode="balanced")
+        await run_pipeline(session, review_run, contract_id, stance_mode="balanced")
     return generate, persist_mock, family
 
 

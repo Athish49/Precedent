@@ -576,3 +576,94 @@ async def test_hook_swallows_exceptions(monkeypatch: pytest.MonkeyPatch) -> None
         new_version_id=uuid.uuid4(),
         parent_version_id=uuid.uuid4(),
     )  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# exception_dedup.dedup_key_for_redline: the one shared dedup-key formula,
+# used identically by response_runner._suspended_exception_for_redline and
+# operations._suspend_exception_for_acceptance.
+# ---------------------------------------------------------------------------
+
+
+def test_dedup_key_for_redline_prefers_flag_rule_key_over_fallback() -> None:
+    from app.db.models.analysis import Flag
+    from app.services.approvals import resolver
+    from app.services.redline.exception_dedup import dedup_key_for_redline
+
+    redline = _redline(flag_id=uuid.uuid4())
+    flag = Flag(id=redline.flag_id, rule_key="clause.flag_rule", red_line_id=uuid.uuid4())
+
+    key = dedup_key_for_redline(redline, flag, "clause.fallback_rule")
+
+    expected = resolver.dedup_key(
+        # exception_id only ever reaches the key's head when rule_key,
+        # red_line_id AND flag_id are all None -- not the case here, so a
+        # fresh random id below still produces the same key.
+        exception_id=uuid.uuid4(),
+        rule_key="clause.flag_rule",
+        red_line_id=flag.red_line_id,
+        flag_id=redline.flag_id,
+        clause_key=redline.clause_key,
+    )
+    assert key == expected
+
+
+def test_dedup_key_for_redline_rule_key_absent_falls_back_to_red_line_id() -> None:
+    """No rule_key anywhere (flag nor fallback), but the flag has a
+    red_line_id -- the key's head must be the ``rl:`` branch, not ``exc:``."""
+    from app.db.models.analysis import Flag
+    from app.services.approvals import resolver
+    from app.services.redline.exception_dedup import dedup_key_for_redline
+
+    redline = _redline(flag_id=uuid.uuid4())
+    flag = Flag(id=redline.flag_id, rule_key=None, red_line_id=uuid.uuid4())
+
+    key = dedup_key_for_redline(redline, flag, None)
+
+    expected = resolver.dedup_key(
+        exception_id=uuid.uuid4(),
+        rule_key=None,
+        red_line_id=flag.red_line_id,
+        flag_id=redline.flag_id,
+        clause_key=redline.clause_key,
+    )
+    assert key == expected
+    assert key.startswith(f"rl:{flag.red_line_id}")
+
+
+def test_dedup_key_for_redline_falls_back_when_flag_has_no_rule_key() -> None:
+    from app.db.models.analysis import Flag
+    from app.services.approvals import resolver
+    from app.services.redline.exception_dedup import dedup_key_for_redline
+
+    redline = _redline(flag_id=uuid.uuid4())
+    flag = Flag(id=redline.flag_id, rule_key=None, red_line_id=None)
+
+    key = dedup_key_for_redline(redline, flag, "clause.fallback_rule")
+
+    expected = resolver.dedup_key(
+        exception_id=uuid.uuid4(),
+        rule_key="clause.fallback_rule",
+        red_line_id=None,
+        flag_id=redline.flag_id,
+        clause_key=redline.clause_key,
+    )
+    assert key == expected
+
+
+def test_dedup_key_for_redline_no_flag_uses_fallback_only() -> None:
+    from app.services.approvals import resolver
+    from app.services.redline.exception_dedup import dedup_key_for_redline
+
+    redline = _redline(flag_id=None)
+
+    key = dedup_key_for_redline(redline, None, "clause.fallback_rule")
+
+    expected = resolver.dedup_key(
+        exception_id=uuid.uuid4(),
+        rule_key="clause.fallback_rule",
+        red_line_id=None,
+        flag_id=None,
+        clause_key=redline.clause_key,
+    )
+    assert key == expected

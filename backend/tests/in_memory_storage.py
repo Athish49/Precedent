@@ -41,11 +41,6 @@ class InMemoryStorage(StorageBackend):
             raise KeyError(key)
         return self.objects[key]
 
-    def presign(self, key: str, expires_in: int = 3600) -> str:
-        # Like S3, signing does not check that the object exists.
-        validate_key(key)
-        return f"memory://{key}?expires_in={expires_in}"
-
     # ── helpers for assertions ────────────────────────────────────────────────
 
     def keys(self) -> list[str]:

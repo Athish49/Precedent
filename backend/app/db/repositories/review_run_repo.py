@@ -53,24 +53,6 @@ async def fail_review_run(session: AsyncSession, run: ReviewRun, error: BaseExce
     return run
 
 
-async def get_latest_running_run(session: AsyncSession, contract_id: uuid.UUID) -> ReviewRun | None:
-    """Return the most recently started still-``running`` run for a contract.
-
-    Task 2.4 / P1-E: when ``run_pipeline`` itself raises before returning a
-    ``PipelineResult``, ``review_runner.run_review`` has no run id to re-read
-    by primary key, only the contract_id it was called with. The row was
-    just committed (review_pipeline now commits right after creating it), so
-    it is findable this way.
-    """
-    result = await session.execute(
-        select(ReviewRun)
-        .where(ReviewRun.contract_id == contract_id, ReviewRun.status == "running")
-        .order_by(ReviewRun.started_at.desc())
-        .limit(1)
-    )
-    return result.scalar_one_or_none()
-
-
 def effective_status(run: ReviewRun, now: datetime, stale_after_minutes: int) -> str:
     """Task 2.4 / P1-E: a ``running`` run older than *stale_after_minutes* is
     reported as ``failed`` at read time, without writing anything — a worker

@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 class FrequencyResult:
     text: str
     frequency: int  # how many times this text appeared
-    scoped: bool    # True if from scoped (context-matched) pass
 
 
 async def _fetch_clause_texts(
@@ -79,11 +78,11 @@ async def most_common_clause(
         )
         best = _pick_best(texts, min_frequency)
         if best is not None:
-            return FrequencyResult(text=best[0], frequency=best[1], scoped=True)
+            return FrequencyResult(text=best[0], frequency=best[1])
 
     texts = await _fetch_clause_texts(session, clause_type, None, None, last_n)
     best = _pick_best(texts, min_frequency)
     if best is not None:
-        return FrequencyResult(text=best[0], frequency=best[1], scoped=False)
+        return FrequencyResult(text=best[0], frequency=best[1])
 
     return None

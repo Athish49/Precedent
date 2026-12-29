@@ -30,9 +30,8 @@ class CounterpartyPattern:
     SQL view -- both views share this exact column shape (task 9.4), so one
     dataclass serves either side; which population a given instance
     describes is determined entirely by which query function produced it
-    (``get_counterparty_pattern``/``get_patterns_for_counterparty`` for the
-    counterparty's own responses, ``get_reviewer_pattern`` for our
-    reviewer's accept/reject log)."""
+    (``get_counterparty_pattern`` for the counterparty's own responses,
+    ``get_reviewer_pattern`` for our reviewer's accept/reject log)."""
 
     counterparty_id: uuid.UUID
     clause_type: str
@@ -61,18 +60,6 @@ async def create_decision_event(session: AsyncSession, event: DecisionEvent) -> 
     session.add(event)
     await session.flush()
     return event
-
-
-async def get_events_for_contract(
-    session: AsyncSession, contract_id: uuid.UUID
-) -> list[DecisionEvent]:
-    """Return all decision events for a contract, oldest first."""
-    result = await session.execute(
-        select(DecisionEvent)
-        .where(DecisionEvent.contract_id == contract_id)
-        .order_by(DecisionEvent.created_at)
-    )
-    return list(result.scalars().all())
 
 
 async def get_closed_events_for_contract(
@@ -223,27 +210,3 @@ async def counterparty_accepted_rung0(
     return result.first() is not None
 
 
-async def get_patterns_for_counterparty(
-    session: AsyncSession,
-    counterparty_id: uuid.UUID,
-) -> list[CounterpartyPattern]:
-    """Return all patterns for a counterparty across all clause types."""
-    stmt = text(
-        f"""
-        SELECT counterparty_id, clause_type, decided_count, accept_rate, last_closed_text
-        FROM {_PATTERN_VIEW}
-        WHERE counterparty_id = :counterparty_id
-        ORDER BY clause_type
-        """
-    )
-    result = await session.execute(stmt, {"counterparty_id": str(counterparty_id)})
-    return [
-        CounterpartyPattern(
-            counterparty_id=uuid.UUID(str(row.counterparty_id)),
-            clause_type=row.clause_type,
-            accept_rate=row.accept_rate,
-            last_closed_text=row.last_closed_text,
-            decided_count=row.decided_count or 0,
-        )
-        for row in result.all()
-    ]

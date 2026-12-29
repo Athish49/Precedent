@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.redlines import _get_session
+from app.api.deps import _get_session
 from app.db.models.redline import Redline
 from app.main import app
 
@@ -1181,7 +1181,6 @@ def _generate_with_rule(rule: object | None) -> MagicMock:
     )
     redline_out = MagicMock(replacement_text="Revised.")
     generate = MagicMock(return_value=redline_out)
-    rules = {"indemnification": rule} if rule is not None else {}
     resolved = MagicMock()
     resolved.rules = [rule] if rule is not None else []
 
@@ -1194,7 +1193,6 @@ def _generate_with_rule(rule: object | None) -> MagicMock:
             f"{gm}.redline_repo.get_existing_redline_for_clause", new=AsyncMock(return_value=None)
         ),
         patch(f"{gm}.routing.resolve_pinned", new=AsyncMock(return_value=resolved)),
-        patch(f"{gm}.routing.rules_by_clause_type", return_value=rules),
         patch(f"{gm}.stance.queue_clauses", return_value=[flag]),
         patch(f"{gm}.clause_repo.get_clauses_for_contract", new=AsyncMock(return_value=[clause])),
         patch(f"{gm}.nms_repo.get_counterparty_pattern", new=AsyncMock(return_value=None)),
@@ -1263,7 +1261,6 @@ def test_generate_redlines_twice_clears_prior_proposed_redline_for_same_clause_i
             f"{gm}.redline_repo.get_existing_redline_for_clause", new=AsyncMock(return_value=None)
         ),
         patch(f"{gm}.routing.resolve_pinned", new=AsyncMock(return_value=MagicMock())),
-        patch(f"{gm}.routing.rules_by_clause_type", return_value={}),
         patch(f"{gm}.stance.queue_clauses", return_value=[flag]),
         patch(f"{gm}.clause_repo.get_clauses_for_contract", new=AsyncMock(return_value=[clause])),
         patch(f"{gm}.nms_repo.get_counterparty_pattern", new=AsyncMock(return_value=None)),

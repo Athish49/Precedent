@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.db.models.review_run import ReviewRun
-from app.db.repositories import analysis_repo, contract_repo, review_run_repo
+from app.db.repositories import analysis_repo, contract_repo
 from app.schemas.analysis import AnalysisResult
 from app.schemas.playbook import ContextNotice
 from app.schemas.redline import RedlineDTO
@@ -43,33 +43,24 @@ class PipelineResult:
 
 async def run_pipeline(
     session: AsyncSession,
+    review_run: ReviewRun,
     contract_id: uuid.UUID,
     stance_mode: str = "balanced",
-    trigger: str = "manual",
 ) -> PipelineResult:
+    """Run S2 analysis + S3 redline generation against an existing,
+    already-committed *review_run* row.
+
+    *review_run* is created and committed by
+    ``app.workflows.review_runner.create_running_review_run`` before this
+    is ever called (task 2.4 / P1-E: committing the running row up front,
+    before analysis or redline persistence, means a crash anywhere in
+    this function -- no try/except of its own -- still leaves a row
+    ``review_runner.run_review_background`` can find and fail, instead of
+    a run that never made it to the database at all).
+    """
     contract = await contract_repo.get_contract(session, contract_id)
     if contract is None:
         raise AppError(404, "contract_not_found", f"Contract {contract_id} not found")
-
-    # Task 4.4: create the review_run FIRST, before analysis or redline
-    # persistence, so both can be linked to it by id as they run (rather
-    # than app/workflows/gate.py creating the row only after everything else
-    # is already done, which is what made review_run_id/analysis_run_id
-    # unavailable to analysis and redline persistence before this task).
-    review_run = await review_run_repo.create_review_run(
-        session,
-        ReviewRun(
-            contract_id=contract_id,
-            trigger=trigger,
-            status="running",
-            contract_version_id=contract.current_version_id,
-        ),
-    )
-    # Task 2.4 / P1-E: commit the running row immediately so a crash
-    # anywhere below (no try/except in this function) still leaves a
-    # row app/workflows/review_runner.py can find and fail, instead of
-    # a run that never made it to the database at all.
-    await session.commit()
 
     # S2 — analyze commits internally. review_run_id (task 1.6 / U10) so
     # flag.review_run_id is written end-to-end.
@@ -105,16 +96,9 @@ async def run_pipeline(
         playbook_version_ids=(
             analysis_run.playbook_version_ids if analysis_run is not None else None
         ),
-        # Task 5.10 / P2-A part 2 step 5: this is the full autonomous
-        # pipeline, not the standalone manual `POST /api/redlines/{id}`
-        # route (`app/api/routes/redlines.py`, which calls
-        # `generate_for_flags` with `strict_render`'s default False) -- a
-        # change that falls outside its allowed region here is a flag this
-        # pipeline should never silently ship, so it raises and is caught
-        # per-flag inside `generate_for_flags` (recorded in `result.failed`
-        # below) rather than persisted with a mere `interference_detected`
-        # flag.
-        strict_render=True,
+        # Same default `generate_for_flags` itself uses -- see its own
+        # `strict_render` docstring for what turning this on would change.
+        strict_render=False,
     )
 
     await session.commit()

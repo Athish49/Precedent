@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import SessionDep, _get_session
 from app.api.errors import AppError
 from app.core.config import get_settings
 from app.db.base import get_session_factory
@@ -30,7 +30,7 @@ from app.db.models.analysis import AnalysisRun, Flag
 from app.db.models.contract import Contract, ContractMetadata, ContractVersion, Party
 from app.db.models.party_link import ContractParty, ContractSignatory
 from app.db.models.redline import Redline
-from app.db.repositories import clause_repo, field_repo, ingest_repo
+from app.db.repositories import clause_repo, contract_repo, field_repo, ingest_repo
 from app.schemas.documents import (
     CanonicalTextResponse,
     ClauseResponse,
@@ -51,16 +51,9 @@ from app.services.document_processing.upload_validation import validate_upload
 
 router = APIRouter(tags=["documents"])
 
+
 # ── Session dependency ──────────────────────────────────────────────────────
 
-
-async def _get_session() -> AsyncIterator[AsyncSession]:
-    factory = get_session_factory()
-    async with factory() as session:
-        yield session
-
-
-SessionDep = Annotated[AsyncSession, Depends(_get_session)]
 
 # ``paper_origin`` has no lookup-table-backed validator in context_capture
 # (only contract_type/party_role/context do) — same fixed set the old route
@@ -170,9 +163,7 @@ async def get_document(contract_id: uuid.UUID, session: SessionDep) -> DocumentD
     # startups, so sweep here before reading rather than only at startup.
     await sweep_stale(session)
 
-    contract_row = (
-        await session.execute(select(Contract).where(Contract.id == contract_id))
-    ).scalar_one_or_none()
+    contract_row = await contract_repo.get_contract(session, contract_id)
     if contract_row is None:
         raise AppError(404, "not_found", "Contract not found")
 
@@ -368,9 +359,7 @@ async def reprocess_document(
     # `ingest_run` -- a dead run must not wedge reprocess in 409 forever.
     await sweep_stale(session)
 
-    contract_row = (
-        await session.execute(select(Contract).where(Contract.id == contract_id))
-    ).scalar_one_or_none()
+    contract_row = await contract_repo.get_contract(session, contract_id)
     if contract_row is None:
         raise AppError(404, "not_found", "Contract not found")
 

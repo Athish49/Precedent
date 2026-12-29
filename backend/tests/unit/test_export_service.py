@@ -74,7 +74,7 @@ def _version(*, contract_id, source_format="docx", version_id=None) -> object:
 
 
 def _empty_load_result() -> LoadResult:
-    return LoadResult(kept=[], winners=[], skipped=[], proposed_count=0, escalated_count=0)
+    return LoadResult(kept=[], winners=[], skipped=[], proposed_count=0)
 
 
 @pytest.mark.asyncio

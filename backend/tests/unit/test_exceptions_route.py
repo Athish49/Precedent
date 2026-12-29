@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api import deps as _deps_module
 from app.api.routes import exceptions as exceptions_module
 from app.db.models.authority import ApproverRole
 from app.db.models.exception import PlaybookException
@@ -136,12 +137,12 @@ def _patched(monkeypatch: pytest.MonkeyPatch):
         AsyncMock(return_value=0),
     )
     yield
-    app.dependency_overrides.pop(exceptions_module._get_session, None)
+    app.dependency_overrides.pop(_deps_module._get_session, None)
 
 
 def _get(params: dict, rows: list[PlaybookException]) -> list[dict]:
     session = _mock_session(rows)
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.get("/api/exceptions", params=params)
     assert resp.status_code == 200, resp.text
@@ -250,7 +251,7 @@ def test_list_exceptions_sorted_by_sla_due_at():
     of the ORDER BY clause, so this only checks that an ``order_by`` is
     actually issued -- the real ordering is Postgres's job."""
     session = _mock_session([_row(), _row()])
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.get("/api/exceptions")
     assert resp.status_code == 200
@@ -269,7 +270,7 @@ def test_get_exception_not_found_returns_404(monkeypatch):
         exceptions_module.exception_repo, "get_exception", AsyncMock(return_value=None)
     )
     session = AsyncMock()
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.get(f"/api/exceptions/{uuid.uuid4()}")
     assert resp.status_code == 404
@@ -282,7 +283,7 @@ def test_get_exception_returns_dto_without_materialising(monkeypatch):
         exceptions_module.exception_repo, "get_exception", AsyncMock(return_value=row)
     )
     session = AsyncMock()
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.get(f"/api/exceptions/{row.id}")
     assert resp.status_code == 200
@@ -302,7 +303,7 @@ def test_reject_endpoint_surfaces_advisory_message(monkeypatch):
     row = _row(status="rejected", decision_note="no")
     monkeypatch.setattr(exceptions_module.workflow, "reject_exception", AsyncMock(return_value=row))
     session = AsyncMock()
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.post(
         f"/api/exceptions/{row.id}/reject",
@@ -325,7 +326,7 @@ def test_approve_endpoint_commits_and_returns_dto(monkeypatch):
         exceptions_module.workflow, "approve_exception", AsyncMock(return_value=row)
     )
     session = AsyncMock()
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.post(
         f"/api/exceptions/{row.id}/approve",
@@ -356,7 +357,7 @@ def test_withdraw_endpoint(monkeypatch):
         exceptions_module.workflow, "withdraw_exception", AsyncMock(return_value=row)
     )
     session = AsyncMock()
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.post(f"/api/exceptions/{row.id}/withdraw", json={"decided_by": "alice"})
     assert resp.status_code == 200
@@ -378,7 +379,7 @@ def test_list_contract_exceptions_exposes_repo_listing(monkeypatch):
         AsyncMock(return_value=rows),
     )
     session = AsyncMock()
-    app.dependency_overrides[exceptions_module._get_session] = _override_session(session)
+    app.dependency_overrides[_deps_module._get_session] = _override_session(session)
     client = TestClient(app, raise_server_exceptions=True)
     resp = client.get(f"/api/contracts/{cid}/exceptions")
     assert resp.status_code == 200

@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from app.api.errors import AppError
 from app.api.routes import documents as documents_route
-from app.api.routes.documents import _get_session
+from app.api.deps import _get_session
 from app.main import app
 
 client = TestClient(app, raise_server_exceptions=False)

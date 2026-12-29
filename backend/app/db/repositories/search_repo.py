@@ -3,10 +3,11 @@ from __future__ import annotations
 import uuid
 from datetime import date
 
-from sqlalchemy import func, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.contract import Contract, ContractMetadata
+from app.db.repositories.contract_repo import _build_contract_filters, _paginate_entities
 
 
 def _build_facet_filters(
@@ -20,16 +21,14 @@ def _build_facet_filters(
     q: str | None,
 ):
     """Apply optional WHERE clauses for faceted + FTS filtering."""
-    if contract_type is not None:
-        stmt = stmt.where(Contract.contract_type == contract_type)
-    if counterparty_id is not None:
-        stmt = stmt.where(Contract.counterparty_id == counterparty_id)
-    if status is not None:
-        stmt = stmt.where(Contract.status == status)
-    if effective_date_from is not None:
-        stmt = stmt.where(ContractMetadata.effective_date >= effective_date_from)
-    if effective_date_to is not None:
-        stmt = stmt.where(ContractMetadata.effective_date <= effective_date_to)
+    stmt = _build_contract_filters(
+        stmt,
+        contract_type=contract_type,
+        counterparty_id=counterparty_id,
+        status=status,
+        effective_date_from=effective_date_from,
+        effective_date_to=effective_date_to,
+    )
     if q is not None:
         fts_filter = text(
             "to_tsvector('english', canonical_text) @@ plainto_tsquery('english', :q)"
@@ -55,14 +54,7 @@ async def full_text_search(
 
     base = select(Contract).where(fts_filter)
 
-    count_stmt = select(func.count()).select_from(base.subquery())
-    count_result = await session.execute(count_stmt)
-    total = count_result.scalar_one()
-
-    list_stmt = base.limit(limit).offset(offset)
-    list_result = await session.execute(list_stmt)
-    items = list(list_result.scalars().all())
-
+    items, total = await _paginate_entities(session, base, limit, offset)
     return items, total
 
 
@@ -90,12 +82,5 @@ async def faceted_search(
         q=q,
     )
 
-    count_stmt = select(func.count()).select_from(base.subquery())
-    count_result = await session.execute(count_stmt)
-    total = count_result.scalar_one()
-
-    list_stmt = base.limit(limit).offset(offset)
-    list_result = await session.execute(list_stmt)
-    items = list(list_result.scalars().all())
-
+    items, total = await _paginate_entities(session, base, limit, offset)
     return items, total

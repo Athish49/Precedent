@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.routes.playbooks import _get_session
+from app.api.deps import _get_session
 from app.db.models.playbook import Playbook, PlaybookRule
 from app.main import app
 

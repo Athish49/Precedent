@@ -6,100 +6,11 @@ differ (app.core.diff.differ).
 
 from __future__ import annotations
 
-from app.core.diff.aligner import Clause, align
 from app.core.diff.differ import Change, diff
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _clause(clause_id: str, text: str) -> Clause:
-    return Clause(clause_id=clause_id, text=text)
 
 
 def _changes_by_op(changes: list[Change], op: str) -> list[Change]:
     return [c for c in changes if c.op == op]
-
-
-# ---------------------------------------------------------------------------
-# Aligner tests
-# ---------------------------------------------------------------------------
-
-
-def test_align_unchanged() -> None:
-    """Identical clause lists produce all 'unchanged' pairs."""
-    old = [_clause("c1", "Alpha"), _clause("c2", "Beta")]
-    new = [_clause("c1", "Alpha"), _clause("c2", "Beta")]
-    pairs = align(old, new)
-    assert len(pairs) == 2
-    assert all(p.change == "unchanged" for p in pairs)
-    assert all(p.old is not None and p.new is not None for p in pairs)
-
-
-def test_align_inserted() -> None:
-    """A clause in *new* with a fresh id is marked 'inserted'."""
-    old = [_clause("c1", "Alpha")]
-    new = [_clause("c1", "Alpha"), _clause("c2", "New clause")]
-    pairs = align(old, new)
-    inserted = [p for p in pairs if p.change == "inserted"]
-    assert len(inserted) == 1
-    assert inserted[0].new is not None
-    assert inserted[0].new.clause_id == "c2"
-    assert inserted[0].old is None
-
-
-def test_align_deleted() -> None:
-    """A clause present in *old* but absent from *new* is marked 'deleted'."""
-    old = [_clause("c1", "Alpha"), _clause("c2", "Beta")]
-    new = [_clause("c1", "Alpha")]
-    pairs = align(old, new)
-    deleted = [p for p in pairs if p.change == "deleted"]
-    assert len(deleted) == 1
-    assert deleted[0].old is not None
-    assert deleted[0].old.clause_id == "c2"
-    assert deleted[0].new is None
-
-
-def test_align_modified() -> None:
-    """Same clause_id but different text → 'modified'."""
-    old = [_clause("c1", "Original text")]
-    new = [_clause("c1", "Modified text")]
-    pairs = align(old, new)
-    assert len(pairs) == 1
-    assert pairs[0].change == "modified"
-    assert pairs[0].old is not None
-    assert pairs[0].new is not None
-    assert pairs[0].old.clause_id == pairs[0].new.clause_id == "c1"
-
-
-def test_align_reorder() -> None:
-    """Reordered clauses are matched by clause_id, not treated as delete+insert."""
-    old = [_clause("c1", "Alpha"), _clause("c2", "Beta"), _clause("c3", "Gamma")]
-    # Reverse order in new document.
-    new = [_clause("c3", "Gamma"), _clause("c2", "Beta"), _clause("c1", "Alpha")]
-    pairs = align(old, new)
-
-    # No inserts or deletes — all three clauses must be matched unchanged.
-    assert len(pairs) == 3
-    assert all(p.change == "unchanged" for p in pairs)
-
-    # Output follows *new* order.
-    new_ids = [p.new.clause_id for p in pairs if p.new is not None]  # type: ignore[union-attr]
-    assert new_ids == ["c3", "c2", "c1"]
-
-
-def test_align_mixed() -> None:
-    """Combination: one unchanged, one modified, one deleted, one inserted."""
-    old = [_clause("c1", "Keep"), _clause("c2", "Old text"), _clause("c3", "Remove")]
-    new = [_clause("c1", "Keep"), _clause("c2", "New text"), _clause("c4", "Added")]
-    pairs = align(old, new)
-
-    by_change = {p.change: p for p in pairs}
-    assert by_change["unchanged"].old.clause_id == "c1"  # type: ignore[union-attr]
-    assert by_change["modified"].old.clause_id == "c2"  # type: ignore[union-attr]
-    assert by_change["inserted"].new.clause_id == "c4"  # type: ignore[union-attr]
-    assert by_change["deleted"].old.clause_id == "c3"  # type: ignore[union-attr]
 
 
 # ---------------------------------------------------------------------------

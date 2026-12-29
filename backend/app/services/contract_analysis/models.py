@@ -31,6 +31,10 @@ VALID_ZONES = ("green", "yellow", "red")
 
 _ZONE_RANK = {zone: rank for rank, zone in enumerate(VALID_ZONES)}
 
+# 1/2/3, not 0-based: callers look this up with `.get(severity, 0)`, and a
+# 0-based "low" would then tie with an unrecognised/missing severity.
+SEVERITY_RANK: dict[str, int] = {"low": 1, "medium": 2, "high": 3}
+
 
 def normalize_zone(value: str | None, *, default: str = "red") -> str | None:
     """Normalize a zone value to one of VALID_ZONES, or None.

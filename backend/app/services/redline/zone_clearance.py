@@ -29,11 +29,9 @@ never collapses them into one:
 3. ``red_line_clearance`` -- the true ungoverned/position-less path: a
    flag whose own ``red_line_id`` is the only thing to rescan.
 
-``_worse_zone`` is duplicated from ``operations.py`` (itself a duplicate of
-``residual._worse``) rather than imported -- both of those are private to
-modules this task does not own; see either's own docstring for why a tiny,
-self-contained zone-ranking helper is copied rather than imported throughout
-this codebase.
+``_worse_zone`` is ``app.services.redline.zone_rank.worse_zone`` -- the one
+shared implementation of what used to be three separate copies of this
+helper (here, ``operations.py``, and ``residual._worse``).
 """
 
 from __future__ import annotations
@@ -41,16 +39,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.services.redline import residual as residual_module
-
-_ZONE_RANK = {"green": 0, "yellow": 1, "red": 2}
-
-
-def _worse_zone(a: str | None, b: str | None) -> str | None:
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return a if _ZONE_RANK.get(a, 0) >= _ZONE_RANK.get(b, 0) else b
+from app.services.redline.zone_rank import worse_zone as _worse_zone
 
 
 def compute_primary_zone(
